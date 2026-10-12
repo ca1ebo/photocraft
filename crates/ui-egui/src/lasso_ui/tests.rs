@@ -282,6 +282,31 @@ fn another_freeform_trace_cannot_replace_a_failed_owned_draft_or_retry_it_automa
 }
 
 #[test]
+fn freeform_alt_release_in_the_next_press_keeps_the_failed_fit() {
+    let mut app = app();
+    app.ui.tool = Tool::FreeformPen;
+    for [x, y] in [[40.0, 60.0], [1e40, 60.0], [140.0, 80.0]] {
+        event(&mut app, "down", x, y, Modifiers::ALT);
+        event(&mut app, "up", x, y, Modifiers::ALT);
+    }
+    assert!(active(&app));
+    let source = app.session.active().unwrap().doc.clone();
+    let n = app.session.active().unwrap().history.past_len();
+    // No separate modifier-change event: this press both releases Alt and tries a new trace.
+    event(&mut app, "down", 200.0, 100.0, Modifiers::NONE);
+    let failed = app.ui.pen.clone().expect("failed fit must survive the press that finished it");
+    assert!(failed.commit_failed && failed.owner.is_some());
+    assert!(!active(&app));
+    let journal = app.session.journal.len();
+    event(&mut app, "move", 240.0, 120.0, Modifiers::NONE);
+    event(&mut app, "up", 240.0, 120.0, Modifiers::NONE);
+    assert_eq!(app.ui.pen.as_ref(), Some(&failed));
+    assert_eq!(app.session.journal.len(), journal);
+    assert!(std::sync::Arc::ptr_eq(&source, &app.session.active().unwrap().doc));
+    assert_eq!(app.session.active().unwrap().history.past_len(), n);
+}
+
+#[test]
 fn real_canvas_alt_clicks_enter_escape_and_resume() {
     for finish in ["enter", "escape", "resume", "close"] {
         let mut h = harness();
