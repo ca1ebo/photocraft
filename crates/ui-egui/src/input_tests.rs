@@ -928,8 +928,9 @@ fn consecutive_two_finger_pinches_both_zoom() {
 }
 
 #[test]
-fn staggered_pinch_does_not_flash_or_commit_ink() {
-    // Acceptance: staggered two-finger must not show a live stroke flash and must not commit.
+fn staggered_pinch_promotes_and_aborts_the_first_finger_stroke() {
+    // Acceptance: the first finger paints immediately, but a second finger during grace promotes
+    // the gesture to navigation and aborts that provisional stroke.
     let mut h = touch_harness();
     h.state_mut().ui.tool = crate::state::Tool::Brush;
     let _ = h.state_mut().run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0}}));
@@ -941,7 +942,7 @@ fn staggered_pinch_does_not_flash_or_commit_ink() {
     let rev0 = h.state().session.active().unwrap().revision;
     h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a)]);
     run_touch_steps(&mut h, 1);
-    assert!(h.state().live_stroke.is_none() && h.state().drag.is_none(), "pinch grace must suppress the first-finger press dab (no visual flash)");
+    assert!(h.state().live_stroke.is_some() && h.state().drag.is_some(), "the first finger must acquire the tool during pinch grace");
     h.input_mut().events.push(touch(2, egui::TouchPhase::Start, b));
     run_touch_steps(&mut h, 1);
     assert!(h.state().touch_nav, "second finger enters touch-nav");
@@ -961,8 +962,8 @@ fn staggered_pinch_does_not_flash_or_commit_ink() {
 
 #[test]
 fn one_finger_with_touch_events_paints_without_stylus() {
-    // Acceptance: without a stylus, a lone finger (Touch + Primary) must paint after pinch
-    // grace ends — deferred press re-arms the tool without a new OS primary_pressed.
+    // Acceptance: without a stylus, a lone finger (Touch + Primary) paints immediately and keeps
+    // painting after pinch grace ends.
     let mut h = touch_harness();
     h.state_mut().ui.tool = crate::state::Tool::Brush;
     let _ = h.state_mut().run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0}}));
@@ -973,8 +974,8 @@ fn one_finger_with_touch_events_paints_without_stylus() {
     h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a)]);
     run_touch_steps(&mut h, 1);
     assert!(!h.state().touch_nav, "one finger must not enter touch-nav");
-    assert!(h.state().live_stroke.is_none(), "grace holds off the press dab");
-    // Hold through grace, then move so deferred press can start and paint.
+    assert!(h.state().live_stroke.is_some(), "the first touch must start the stroke during grace");
+    // Hold through grace, then move while the same stroke remains active.
     run_touch_steps(&mut h, 3);
     let moved = a + vec2(40.0, 12.0);
     h.input_mut().events.extend([egui::Event::PointerMoved(moved), touch(1, egui::TouchPhase::Move, moved)]);
@@ -982,6 +983,26 @@ fn one_finger_with_touch_events_paints_without_stylus() {
     h.input_mut().events.extend([pointer_button(moved, false), touch(1, egui::TouchPhase::End, moved)]);
     run_touch_steps(&mut h, 2);
     assert!(h.state().session.active().unwrap().revision > rev0, "one finger with touch events must paint without a stylus");
+}
+
+#[test]
+fn quick_single_touch_commits_before_pinch_grace_expires() {
+    // A tap shorter than the 50 ms pinch grace must still receive the tool and commit on release.
+    let mut h = touch_harness();
+    h.state_mut().ui.tool = crate::state::Tool::Brush;
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0}})).unwrap();
+    let p = h.state().last_canvas_rect.center();
+    h.hover_at(p);
+    run_touch_steps(&mut h, 1);
+    let revision = h.state().session.active().unwrap().revision;
+    h.input_mut().events.extend([pointer_button(p, true), touch(1, egui::TouchPhase::Start, p)]);
+    run_touch_steps(&mut h, 1);
+    assert!(h.state().live_stroke.is_some(), "a short touch must start the tool before grace expires");
+    h.input_mut().events.extend([pointer_button(p, false), touch(1, egui::TouchPhase::End, p)]);
+    run_touch_steps(&mut h, 1);
+    assert!(!h.state().touch_nav);
+    assert!(h.state().live_stroke.is_none() && h.state().drag.is_none(), "release must finish the short stroke");
+    assert!(h.state().session.active().unwrap().revision > revision, "a short touch must commit a stroke");
 }
 
 fn touch_view(h: &Harness<'static, PhotocraftApp>) -> ([f32; 2], f32, f32) {
@@ -1049,7 +1070,7 @@ fn an_early_second_finger_does_not_replay_pointer_motion_when_navigation_starts(
     let revision = h.state().session.active().unwrap().revision;
     h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a)]);
     run_touch_steps(&mut h, 1);
-    assert!(h.state().live_stroke.is_none() && h.state().drag.is_none());
+    assert!(h.state().live_stroke.is_some() && h.state().drag.is_some());
     let before = touch_view(&h);
 
     // This is a staggered pinch within grace, with a nonzero compatibility pointer delta.

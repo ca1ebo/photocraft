@@ -3032,7 +3032,7 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
     if touch_nav {
         // Centroid pan handled above; do not start tools while multi-touch navigating.
     } else if touch_tools_suppressed {
-        // Pinch grace: hold off tool presses so a staggered second finger cannot flash ink.
+        // A cancelled touch contact must not turn its synthetic release into a new tool press.
     } else if !navigation_input && hand_pan && response.dragged() && !stroke_dismissal {
         let d = xf.unmap_vec(response.drag_delta()) / (view.zoom / ppp);
         view.center[0] -= d.x;

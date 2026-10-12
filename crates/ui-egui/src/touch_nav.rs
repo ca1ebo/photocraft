@@ -4,10 +4,10 @@
 //! Once the first finger owns a tool, later fingers cannot cancel it or move the view.
 //! Pinch zoom itself is applied by [`crate::wheel_nav`] (egui's multi-touch zoom factor).
 //!
-//! A short grace after a lone Touch Start holds off tool presses so a staggered second finger can
-//! enter navigation without a visible stroke flash. When grace ends with one finger still down,
-//! [`take_deferred_press`] arms a one-shot press so painting still starts without a new
-//! `primary_pressed` from the OS.
+//! A short grace after a lone Touch Start lets the first finger use its tool immediately while
+//! leaving a window in which a staggered second finger can promote the gesture to navigation. If
+//! that promotion happens, the provisional stroke is aborted; if the first finger lifts first,
+//! its normal release commits the stroke.
 
 use egui::{Context, Event, Id, Pos2, TouchPhase, Vec2};
 
@@ -22,7 +22,7 @@ struct Grace {
     started_at: Option<f64>,
     /// The first finger owns the tool until every contact is lifted.
     tool_owned: bool,
-    /// One-shot: grace just ended with a finger still down — canvas should start the tool.
+    /// One-shot fallback if the browser omitted the initial compatibility press.
     deferred_press: bool,
 }
 
@@ -38,9 +38,9 @@ fn with_grace(ctx: &Context, f: impl FnOnce(&mut Grace)) {
     });
 }
 
-/// True while the lone-finger pinch grace is suppressing tool input (not multi-touch nav).
+/// True when the current touch frame cancelled the primary contact and tool input must be ignored.
 pub fn tools_suppressed(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp::<Grace>(grace_id()).is_some_and(|g| g.started_at.is_some()) || d.get_temp::<bool>(cancelled_id()).unwrap_or(false))
+    ctx.data(|d| d.get_temp::<bool>(cancelled_id()).unwrap_or(false))
 }
 
 fn cancelled_id() -> Id {
@@ -50,6 +50,10 @@ fn cancelled_id() -> Id {
 /// The first finger already owns this gesture, including while later fingers remain down.
 pub fn tool_owned(ctx: &Context) -> bool {
     ctx.data(|d| d.get_temp::<Grace>(grace_id()).is_some_and(|g| g.tool_owned))
+}
+
+fn grace_pending(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<Grace>(grace_id()).is_some_and(|g| g.started_at.is_some()))
 }
 
 /// Consume the one-shot deferred press armed when grace ends with a finger still down.
@@ -147,11 +151,12 @@ fn clear_grace(ctx: &Context) {
     });
 }
 
-/// Update the latch / grace, drop in-progress tools when navigating or in grace, and return
+/// Update the latch / grace, drop in-progress tools when navigating, and return
 /// whether this frame is multi-touch navigation-only (centroid pan / pinch).
 ///
-/// Grace suppresses tools without taking the nav pan path, and arms [`take_deferred_press`] when
-/// it ends with one finger still down so one-finger paint still works after the wait.
+/// The first finger is allowed to start a tool during grace. A second finger in that window takes
+/// over navigation and aborts the provisional tool; otherwise the first finger becomes the tool
+/// owner when grace expires.
 pub fn update(app: &mut PhotocraftApp, ctx: &Context, eligible: bool) -> bool {
     if !eligible {
         app.touch_nav = false;
@@ -164,7 +169,7 @@ pub fn update(app: &mut PhotocraftApp, ctx: &Context, eligible: bool) -> bool {
 
     if touches == 0 && !pointer_down {
         // All contacts and the Primary are up — drop grace. If Primary is still down but the
-        // harness/OS omitted a touch snapshot this frame, keep ticking so deferred press works.
+        // harness/OS omitted a touch snapshot this frame, keep ticking so the fallback press works.
         clear_grace(ctx);
     } else if lone_start && !app.touch_nav {
         with_grace(ctx, |g| {
@@ -197,7 +202,9 @@ pub fn update(app: &mut PhotocraftApp, ctx: &Context, eligible: bool) -> bool {
         abort_tools(app, ctx);
     }
 
-    let nav = app.touch_nav || (!tool_owned(ctx) && active_this_frame(false, touches));
+    // During grace, a second contact may still promote this gesture to navigation. Once grace
+    // expires, the first finger owns the tool and later contacts remain part of the stroke.
+    let nav = app.touch_nav || ((!tool_owned(ctx) || grace_pending(ctx)) && active_this_frame(false, touches));
     if nav {
         abort_tools(app, ctx);
         clear_grace(ctx); // multi-touch owns the gesture; no deferred paint after
