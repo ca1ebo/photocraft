@@ -195,6 +195,7 @@ mod tool_cursor;
 pub mod tool_feedback;
 pub(crate) mod tool_memory;
 mod tool_reset;
+pub mod touch_nav;
 pub mod transform_fx;
 pub mod transform_tex;
 pub mod transform_tool;
@@ -472,6 +473,8 @@ pub struct PhotocraftApp {
     /// Display profile readings (#569).
     monitors: monitor_status::State,
     checker: Option<egui::TextureHandle>,
+    /// Two-or-more-finger canvas pan/zoom is in progress (`touch_nav`).
+    touch_nav: bool,
     drag: Option<canvas::Drag>,
     /// A Move-tool press landed on a locked layer: the first pointer move shows Photoshop's
     /// message (`move_lock`), a plain click shows nothing.
@@ -710,6 +713,7 @@ impl PhotocraftApp {
             navigator_textures: HashMap::new(),
             monitors: Default::default(),
             checker: None,
+            touch_nav: false,
             drag: None,
             move_blocked: false,
             tool_override: None,
@@ -1634,6 +1638,10 @@ impl eframe::App for PhotocraftApp {
             wheel_nav::fold_legacy_pinch(ctx, raw_input);
         }
         raw_input.events.extend(self.take_synthetic_step());
+        #[cfg(target_arch = "wasm32")]
+        if touch_nav::normalize_pointer(ctx, raw_input) {
+            touch_nav::abort_tools(self, ctx);
+        }
         if self.custom_titlebar {
             titlebar::release_after_os_resize(ctx, raw_input);
         }
