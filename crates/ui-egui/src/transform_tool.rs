@@ -1273,6 +1273,7 @@ pub fn pointer(app: &mut PhotocraftApp, ev: ToolEvent, mods: egui::Modifiers) ->
                 && (t.content_aware.is_none() || g.hit != Hit::Outside)
             {
                 let (mode, mods) = if no_distort { scale_not_distort(t.mode, g.hit, mods) } else { (t.mode, mods) };
+                let g = remap_mode_hit(mode, g);
                 let mut mods = mode_mods(mode, g.hit, legacy_mods(legacy, g.hit, mods));
                 // Content-Aware Scale: ⌘ neither skews nor distorts.
                 mods.command &= t.content_aware.is_none();
@@ -1316,6 +1317,16 @@ pub(crate) fn legacy_mods(legacy: bool, hit: Hit, mut mods: egui::Modifiers) -> 
         }
     }
     mods
+}
+
+/// Rotate and Skew remap handle hits so they do not scale like Free Transform (#3941).
+fn remap_mode_hit(mode: TransformMode, mut g: Gesture) -> Gesture {
+    match (mode, g.hit) {
+        (TransformMode::Rotate, Hit::Corner(_) | Hit::Edge(_)) => g.hit = Hit::Outside,
+        (TransformMode::Skew, Hit::Corner(i)) => g.hit = Hit::Edge((i + 3) % 4),
+        _ => {}
+    }
+    g
 }
 
 /// Skew / Distort / Perspective modes: a handle drag acts as if that gesture's keys were held
@@ -1751,7 +1762,10 @@ pub fn split(app: &mut PhotocraftApp, id: &str, at: Option<[f64; 2]>) -> Result<
 fn near_rotate_corner(t: &TransformSession, p: [f64; 2], tol: f64) -> bool {
     t.warp.is_none()
         && t.mode != TransformMode::Distort
-        && hit(t, p, tol) == Hit::Outside
+        && {
+            let h = hit(t, p, tol);
+            h == Hit::Outside || (t.mode == TransformMode::Rotate && matches!(h, Hit::Corner(_) | Hit::Edge(_)))
+        }
         && t.quad.iter().any(|q| (p[0] - q[0]).hypot(p[1] - q[1]) <= tol * 3.0)
 }
 
@@ -3552,6 +3566,45 @@ mod tests {
         // Free Transform from the menu switches the live box back.
         crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
         assert_eq!(app.ui.transform.as_ref().unwrap().mode, TransformMode::Free);
+    }
+
+    /// #3941: Edit › Transform › Rotate must rotate from a corner handle, not scale.
+    #[test]
+    fn rotate_mode_turns_the_box_from_a_corner_handle() {
+        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+        app.ui.extras.snap = false;
+        let ctx = egui::Context::default();
+        crate::menus::invoke(&mut app, &ctx, "edit.transform.rotate", json!({})).unwrap();
+        assert_eq!(app.ui.transform.as_ref().unwrap().mode, TransformMode::Rotate);
+        let q0 = app.ui.transform.as_ref().unwrap().quad;
+        press_drag(&mut app, q0[1], [q0[1][0], q0[1][1] + 16.0], egui::Modifiers::NONE);
+        let q = app.ui.transform.as_ref().unwrap().quad;
+        let w0 = (q0[1][0] - q0[0][0]).hypot(q0[1][1] - q0[0][1]);
+        let w = (q[1][0] - q[0][0]).hypot(q[1][1] - q[0][1]);
+        assert!((w - w0).abs() < 1e-6, "side length stays {w0}, got {w}: {q:?}");
+        assert!((q[0][1] - q[1][1]).abs() > 1.0, "the box rotated, not scaled: {q:?}");
+        crate::menus::invoke(&mut app, &ctx, "edit.transform.scale", json!({})).unwrap();
+        assert_eq!(app.ui.transform.as_ref().unwrap().mode, TransformMode::Free);
+    }
+
+    /// #3941: Edit › Transform › Skew from a corner must skew, not scale.
+    #[test]
+    fn skew_mode_skews_from_a_corner_handle() {
+        let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
+        app.ui.extras.snap = false;
+        let ctx = egui::Context::default();
+        crate::menus::invoke(&mut app, &ctx, "edit.transform.skew", json!({})).unwrap();
+        assert_eq!(app.ui.transform.as_ref().unwrap().mode, TransformMode::Skew);
+        let q0 = app.ui.transform.as_ref().unwrap().quad;
+        press_drag(&mut app, q0[1], [q0[1][0] + 8.0, q0[1][1] + 6.0], egui::Modifiers::NONE);
+        let q = app.ui.transform.as_ref().unwrap().quad;
+        assert_eq!(q[2], q0[2], "the opposite edge stays put");
+        assert_eq!(q[3], q0[3]);
+        assert_ne!(q[0], q0[0]);
+        assert_ne!(q[1], q0[1], "the top edge skews together");
+        let dx = q[1][0] - q0[1][0];
+        let dy = q[1][1] - q0[1][1];
+        assert!((q[0][0] - q0[0][0] - dx).abs() < 1e-6 && (q[0][1] - q0[0][1] - dy).abs() < 1e-6);
     }
 
     fn near2(a: Option<[f64; 2]>, b: [f64; 2]) -> bool {
