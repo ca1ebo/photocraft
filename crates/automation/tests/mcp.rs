@@ -1231,6 +1231,7 @@ async fn convention_resources_are_live_json() {
     // Local undo history keeps Purge All enabled while other tests change global caches.
     json_of(&call(&client, "command_run", json!({"id":"layer.new.layer", "params":{}})).await);
     let commands = read("photocraft://commands").await;
+    assert!(commands.as_array().is_some_and(|a| a.len() > 100), "{commands}");
     for id in ["edit.undo", "edit.purge.all"] {
         assert!(commands.as_array().unwrap().iter().any(|command| command["id"] == id && command["enabled"] == true), "{id} must be enabled by local history");
     }
