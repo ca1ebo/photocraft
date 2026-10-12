@@ -1,16 +1,19 @@
 //! A PDF binder is inspected before any editing documents are created.
-use std::{
-    collections::VecDeque,
-    sync::{Arc, mpsc},
-};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{collections::VecDeque, sync::mpsc};
 
 use crate::PhotocraftApp;
 use photocraft_engine::jobs::OpenSource;
 
+#[cfg(not(target_arch = "wasm32"))]
 type Preview = Result<(u32, u32, Vec<u8>), String>;
+#[cfg(not(target_arch = "wasm32"))]
 type Thumbnail = Result<egui::TextureHandle, String>;
+#[cfg(not(target_arch = "wasm32"))]
 const THUMBNAIL_CACHE_LIMIT: usize = 32;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Default, PartialEq)]
 enum ThumbnailSize {
     #[default]
@@ -19,6 +22,7 @@ enum ThumbnailSize {
     Large,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ThumbnailSize {
     fn image_size(self) -> egui::Vec2 {
         match self {
@@ -34,11 +38,17 @@ pub(crate) struct Picker {
     path: Option<String>,
     bytes: Arc<Vec<u8>>,
     sizes: Vec<(f32, f32)>,
+    #[cfg(not(target_arch = "wasm32"))]
     selected: Vec<bool>,
+    #[cfg(not(target_arch = "wasm32"))]
     anchor: Option<usize>,
+    #[cfg(not(target_arch = "wasm32"))]
     preview: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     loading: Option<(usize, mpsc::Receiver<Preview>)>,
+    #[cfg(not(target_arch = "wasm32"))]
     thumbnails: VecDeque<(usize, Thumbnail)>,
+    #[cfg(not(target_arch = "wasm32"))]
     thumbnail_size: ThumbnailSize,
     resolution: f32,
     pub slot: Option<usize>,
@@ -56,12 +66,18 @@ pub(crate) fn queue(app: &mut PhotocraftApp, name: &str, path: Option<String>, b
         name: name.into(),
         path,
         bytes: Arc::new(bytes.to_vec()),
+        #[cfg(not(target_arch = "wasm32"))]
         selected: (0..sizes.len()).map(|i| i == 0).collect(),
         sizes,
+        #[cfg(not(target_arch = "wasm32"))]
         anchor: Some(0),
+        #[cfg(not(target_arch = "wasm32"))]
         preview: 0,
+        #[cfg(not(target_arch = "wasm32"))]
         loading: None,
+        #[cfg(not(target_arch = "wasm32"))]
         thumbnails: VecDeque::new(),
+        #[cfg(not(target_arch = "wasm32"))]
         thumbnail_size: ThumbnailSize::default(),
         resolution: 144.0,
         slot: None,
@@ -174,6 +190,7 @@ impl PhotocraftApp {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn select(selected: &mut [bool], anchor: &mut Option<usize>, index: usize, shift: bool, value: bool) {
     if shift && let Some(start) = *anchor {
         selected[start.min(index)..=start.max(index)].fill(true);
@@ -183,6 +200,7 @@ fn select(selected: &mut [bool], anchor: &mut Option<usize>, index: usize, shift
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn click_page(p: &mut Picker, index: usize, modifiers: egui::Modifiers) {
     let Some(&selected) = p.selected.get(index) else { return };
     let additive = modifiers.ctrl || modifiers.command;
@@ -193,6 +211,7 @@ fn click_page(p: &mut Picker, index: usize, modifiers: egui::Modifiers) {
     p.preview = index;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn cache_thumbnail(p: &mut Picker, index: usize, thumbnail: Thumbnail) {
     p.thumbnails.retain(|(page, _)| *page != index);
     while p.thumbnails.len() >= THUMBNAIL_CACHE_LIMIT {
@@ -201,6 +220,7 @@ fn cache_thumbnail(p: &mut Picker, index: usize, thumbnail: Thumbnail) {
     p.thumbnails.push_back((index, thumbnail));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_preview(p: &mut Picker, ctx: &egui::Context) {
     if let Some((index, rx)) = &p.loading {
         match rx.try_recv() {
@@ -226,6 +246,7 @@ fn poll_preview(p: &mut Picker, ctx: &egui::Context) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn request_preview(p: &mut Picker, ctx: &egui::Context, visible: &[usize]) {
     if p.loading.is_none()
         && let Some(&index) = visible.iter().find(|&&index| !p.thumbnails.iter().any(|(page, _)| *page == index))
@@ -246,6 +267,7 @@ fn request_preview(p: &mut Picker, ctx: &egui::Context, visible: &[usize]) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn thumbnail(ui: &mut egui::Ui, p: &mut Picker, index: usize) -> egui::Response {
     let t = crate::theme::Tokens::get(ui.ctx());
     let max = p.thumbnail_size.image_size();
@@ -304,6 +326,7 @@ fn thumbnail(ui: &mut egui::Ui, p: &mut Picker, index: usize) -> egui::Response 
     response
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(p) = app.pdf_pickers.front_mut() else { return };
     poll_preview(p, ctx);
@@ -403,7 +426,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
-#[cfg(test)]
+// queue's page_sizes preflight rejects web imports before any picker is added.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn show(_app: &mut PhotocraftApp, _ctx: &egui::Context) {}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::select;
 
