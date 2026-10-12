@@ -235,7 +235,7 @@ fn real_freeform_stale_target_source_revision_and_document_cancel_without_finish
             "document" => {
                 app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
             }
-            _ => unreachable!(),
+            _ => panic!("unexpected stale-gesture test case: {change}"),
         }
         let source = h.state().session.active().unwrap().doc.clone();
         let n = h.state().session.active().unwrap().history.past_len();
