@@ -304,7 +304,8 @@ pub(crate) fn invoke_unguarded(app: &mut PhotocraftApp, ctx: &egui::Context, id:
                 // The multi-file picker of File › Open, with the depth kept.
                 app.open_dialog_file_deep()
             }
-        }        "file.save" => {
+        }
+        "file.save" => {
             // Writes back only to a layered file; a flat one goes through Save As.
             let tga_bits = crate::targa_options_ui::bits_param(&params, id)?;
             match params.get("path").and_then(Value::as_str) {
