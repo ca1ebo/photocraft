@@ -9,9 +9,8 @@
 //! A missing or malformed file gives empty tables (or no names) and a warning.
 //!
 //! Also deflates the translation catalogs (`src/i18n/*.tsv`) into `OUT_DIR/i18n/<code>.tsv.deflate`
-//! for `i18n::LANGUAGES`: stored compressed they take ~0.65 MB of the binary instead of ~1.9 MB,
-//! which keeps the web build under its 24 MiB size gate (packaging/web/package.sh). A catalog is
-//! inflated the first time its language is used.
+//! for `i18n::LANGUAGES`. WASM catalogs share exact raw TSV prefixes; native catalogs retain
+//! their raw-DEFLATE TSV representation. A catalog is inflated the first time its language is used.
 
 use std::fmt::Write as _;
 
@@ -39,14 +38,49 @@ fn deflate_catalogs() {
     println!("cargo::rerun-if-changed={}", src.display());
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(&out)?;
-        for entry in std::fs::read_dir(&src)? {
-            let path = entry?.path();
+        let mut paths = std::fs::read_dir(&src)?.map(|entry| entry.map(|e| e.path())).collect::<std::io::Result<Vec<_>>>()?;
+        paths.sort();
+        let mut prefixes = Vec::<String>::new();
+        let mut indices = std::collections::BTreeMap::new();
+        let mut packed_catalogs = String::from("const PACKED_CATALOGS: &[(&str, &[u8])] = &[\n");
+        for path in paths {
             let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| n.ends_with(".tsv")) else { continue };
             println!("cargo::rerun-if-changed={}", path.display());
+            let text = std::fs::read_to_string(&path)?;
             let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
-            z.write_all(&std::fs::read(&path)?)?;
+            z.write_all(text.as_bytes())?;
             std::fs::write(out.join(format!("{name}.deflate")), z.finish()?)?;
+            // Share only exact raw prefixes; retain all suffixes, comments and line endings.
+            let rows: Vec<(Option<usize>, &str)> = text
+                .split_inclusive('\n')
+                .map(|line| {
+                    if let Some((prefix, suffix)) = line.rsplit_once('\t') {
+                        let index = *indices.entry(prefix.to_owned()).or_insert_with(|| {
+                            prefixes.push(prefix.to_owned());
+                            prefixes.len() - 1
+                        });
+                        (Some(index), suffix)
+                    } else {
+                        (None, line)
+                    }
+                })
+                .collect();
+            if rows.len() > 65536 || prefixes.len() > 65536 {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "indexed catalog exceeds 65536 records or prefixes"));
+            }
+            let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+            serde_json::to_writer(&mut z, &rows).map_err(std::io::Error::other)?;
+            let mut packed = b"PCAT1".to_vec();
+            packed.extend(z.finish()?);
+            std::fs::write(out.join(format!("{name}.packed.deflate")), packed)?;
+            let code = name.strip_suffix(".tsv").unwrap_or(name);
+            let _ = writeln!(packed_catalogs, "({code:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/i18n/{name}.packed.deflate\"))),");
         }
+        let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        serde_json::to_writer(&mut z, &prefixes).map_err(std::io::Error::other)?;
+        std::fs::write(out.join("prefixes.json.deflate"), z.finish()?)?;
+        packed_catalogs.push_str("];\n");
+        std::fs::write(out.join("packed_catalogs.rs"), packed_catalogs)?;
         Ok(())
     })();
     if let Err(e) = result {

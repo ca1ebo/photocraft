@@ -22,7 +22,7 @@ mod recovery_tests;
 const OPEN_EXTS: &[&str] = &[
     "pcraft", "pdn", "ora", "kra", "psd", "psb", "psdt", "png", "jpg", "jpeg", "tif", "tiff", "webp", "gif", "bmp", "tga", "ico", "qoi", "exr", "hdr", "pbm",
     "pgm", "ppm", "pam", "pfm", "pcx", "fits", "fit", "fts", "heic", "heif", "hif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "pef", "orf", "rw2", "raf",
-    "abr", "grd", "svg", "svgz", "aco", "ase", "kys", "af", "afdesign", "afphoto", "afpub", "pdf",
+    "abr", "grd", "svg", "svgz", "aco", "ase", "kys", "af", "afdesign", "afphoto", "afpub",
 ];
 const SVG_EXTS: &[&str] = &["svg", "svgz"];
 
@@ -39,12 +39,14 @@ fn open_filter_extensions(extensions: &[&str]) -> Vec<String> {
 /// An explicit SVG filter keeps vector artwork discoverable even when a native picker defaults to
 /// the PhotoCraft-only filter. SVG is also included in All Formats for normal multi-format opens.
 fn open_filters() -> Vec<(&'static str, Vec<String>)> {
+    let all_formats: Vec<_> = OPEN_EXTS.iter().copied().chain(["pdf"]).collect();
     vec![
-        ("All Formats", open_filter_extensions(OPEN_EXTS)),
+        ("All Formats", open_filter_extensions(&all_formats)),
         ("PhotoCraft", open_filter_extensions(&["pcraft"])),
         ("OpenRaster", open_filter_extensions(&["ora"])),
         ("Krita", open_filter_extensions(&["kra"])),
         ("SVG", open_filter_extensions(SVG_EXTS)),
+        ("PDF", open_filter_extensions(&["pdf"])),
     ]
 }
 
@@ -572,6 +574,16 @@ mod tests {
         assert_eq!(open_filter_extensions(OPEN_EXTS), OPEN_EXTS);
         assert_eq!(open_filter_extensions(&["pcraft"]), ["pcraft"]);
         assert_eq!(open_filters().into_iter().find(|(name, _)| *name == "SVG").map(|(_, exts)| exts), Some(vec!["svg".to_string(), "svgz".to_string()]));
+    }
+
+    #[test]
+    fn open_filters_keep_pdf_and_new_upstream_formats() {
+        let filters = open_filters();
+        let all = &filters.iter().find(|(name, _)| *name == "All Formats").expect("all formats filter").1;
+        for ext in ["pdf", "kra", "pcx"] {
+            assert!(open_filter_extensions(&[ext]).iter().all(|glob| all.contains(glob)), "missing {ext}");
+        }
+        assert_eq!(filters.iter().find(|(name, _)| *name == "PDF").map(|(_, exts)| exts), Some(&open_filter_extensions(&["pdf"])));
     }
 
     #[test]

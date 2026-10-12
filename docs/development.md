@@ -262,6 +262,15 @@ derived from UI `tl!` literals, the menu catalog and UI command table, and menu 
 the engine source. Catalog rows are validated for malformed and duplicate keys; unused legacy
 translations do not affect the denominator. Unregistered locale TSV files are ignored.
 
+`LangInfo::text()` returns the complete original TSV, including comments, row order and line
+endings. `LangInfo::source` is opaque build storage: native catalogs remain raw-DEFLATE TSV;
+WASM catalogs store lossless indexed suffix records with a shared raw-prefix dictionary.
+Both use the existing DEFLATE decoder, retain raw-TSV fallback, and bound inflation and
+reconstruction to 16 MiB. External Rust consumers should use `text()` rather than decoding
+`source` directly. The dictionary is loaded once; translation lookup and catalog contents stay
+unchanged. Indexed arrays are capped at 65,536 prefixes or records; a versioned `PCAT1` marker
+outside the DEFLATE stream distinguishes packed storage from raw catalogs.
+
 ## Testing strategy
 
 - **Unit and property tests** in every crate. proptest is used for tile COW, regions and codecs.

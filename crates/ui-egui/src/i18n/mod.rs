@@ -36,8 +36,9 @@ pub struct LangInfo {
     pub code: &'static str,
     /// The language's name in itself, shown in the Preferences dropdown.
     pub name: &'static str,
-    /// Catalog file contents, raw-deflated by build.rs (empty for the built-in English); see
-    /// [`LangInfo::text`].
+    /// Opaque build-generated catalog storage (empty for built-in English). Native builds use
+    /// raw-DEFLATE TSV; WASM uses raw-DEFLATE indexed records and shared prefixes. Obtain the
+    /// complete original TSV through [`LangInfo::text`] rather than decoding this field directly.
     pub source: &'static [u8],
     /// Plural form index for a count (English: 0 = one, 1 = other; Japanese and Chinese: always 0;
     /// Czech: 0 = one, 1 = few (2–4), 2 = other; French: 0 = one (0 and 1), 1 = other). A catalog's `@plural` entries list one form per
@@ -118,16 +119,94 @@ fn plural_polish(n: u64) -> usize {
 /// A catalog file as deflated by build.rs (the binary would otherwise carry ~1.9 MB of
 /// translations, which the web build's size gate can't afford).
 macro_rules! catalog {
-    ($code:literal) => {
-        include_bytes!(concat!(env!("OUT_DIR"), "/i18n/", $code, ".tsv.deflate"))
-    };
+    ($code:literal) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            include_bytes!(concat!(env!("OUT_DIR"), "/i18n/", $code, ".tsv.deflate"))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            include_bytes!(concat!(env!("OUT_DIR"), "/i18n/", $code, ".tsv.packed.deflate"))
+        }
+    }};
 }
 
 /// Inflated catalogs are bounded, so corrupt data can't exhaust memory (the largest is ~0.2 MB).
 const MAX_CATALOG_BYTES: u64 = 16 << 20;
+#[cfg(any(target_arch = "wasm32", test))]
+const PACKED_HEADER: &[u8] = b"PCAT1";
+#[cfg(any(target_arch = "wasm32", test))]
+const MAX_PACKED_RECORDS: usize = 65536;
+
+#[cfg(any(target_arch = "wasm32", test))]
+const PREFIXES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n/prefixes.json.deflate"));
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn prefixes() -> Result<&'static [String], String> {
+    static PREFIX_CACHE: OnceLock<Result<Vec<String>, String>> = OnceLock::new();
+    PREFIX_CACHE.get_or_init(|| bounded_array(&inflate_raw(PREFIXES)?)).as_ref().map(|keys| keys.as_slice()).map_err(Clone::clone)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn bounded_array<T: serde::de::DeserializeOwned>(text: &str) -> Result<Vec<T>, String> {
+    struct Array<T>(std::marker::PhantomData<T>);
+    impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for Array<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a bounded indexed catalog array")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut rows = Vec::new();
+            while let Some(row) = seq.next_element::<T>()? {
+                if rows.len() == MAX_PACKED_RECORDS {
+                    return Err(serde::de::Error::custom("indexed catalog exceeds 65536 records or prefixes"));
+                }
+                rows.try_reserve(1).map_err(serde::de::Error::custom)?;
+                rows.push(row);
+            }
+            Ok(rows)
+        }
+    }
+    let mut decoder = serde_json::Deserializer::from_str(text);
+    let rows = serde::de::Deserializer::deserialize_seq(&mut decoder, Array(std::marker::PhantomData::<T>)).map_err(|e| e.to_string())?;
+    decoder.end().map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn reconstruct(rows: &str, keys: &[String], limit: u64) -> Result<String, String> {
+    let rows: Vec<(Option<usize>, String)> = bounded_array(rows)?;
+    let mut text = String::new();
+    for (index, suffix) in rows {
+        let prefix = index.map(|i| keys.get(i).ok_or_else(|| "invalid catalog prefix index".to_owned())).transpose()?;
+        let additional = suffix.len().checked_add(prefix.map_or(0, |p| p.len().saturating_add(1))).ok_or("catalog size overflow")?;
+        let len = text.len().checked_add(additional).ok_or("catalog size overflow")?;
+        if len as u64 > limit {
+            return Err(format!("over {limit} bytes"));
+        }
+        text.try_reserve(additional).map_err(|e| e.to_string())?;
+        if let Some(prefix) = prefix {
+            text.push_str(prefix);
+            text.push('\t');
+        }
+        text.push_str(&suffix);
+    }
+    Ok(text)
+}
 
 /// Inflate a catalog. Bad data gives an error (and the language falls back to English), never a panic.
 fn inflate(source: &[u8]) -> Result<String, String> {
+    #[cfg(any(target_arch = "wasm32", test))]
+    if let Some(packed) = source.strip_prefix(PACKED_HEADER) {
+        return reconstruct(&inflate_raw(packed)?, prefixes()?, MAX_CATALOG_BYTES);
+    }
+    inflate_raw(source)
+}
+
+#[cfg(test)]
+include!(concat!(env!("OUT_DIR"), "/i18n/packed_catalogs.rs"));
+
+fn inflate_raw(source: &[u8]) -> Result<String, String> {
     use std::io::Read as _;
     let mut text = String::new();
     if source.is_empty() {
@@ -687,6 +766,69 @@ mod tests {
             assert!(l.source.len() < file.len() / 2, "{}: stored deflated", l.code);
         }
         assert_eq!(LANGUAGES[0].text(), "", "English has no catalog");
+    }
+
+    #[test]
+    fn packed_catalogs_preserve_every_original_byte_and_entry() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
+        assert_eq!(PACKED_CATALOGS.len(), LANGUAGES.len() - 1);
+        for &(code, packed) in PACKED_CATALOGS {
+            let file = std::fs::read_to_string(dir.join(format!("{code}.tsv"))).unwrap();
+            let restored = inflate(packed).unwrap();
+            assert_eq!(restored.as_bytes(), file.as_bytes(), "{code}: comments, escapes, order and line endings");
+            assert_eq!(catalog::parse_entries(&restored), catalog::parse_entries(&file), "{code}: all lookup entries");
+            let raw = {
+                use std::io::Write as _;
+                let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+                encoder.write_all(file.as_bytes()).unwrap();
+                encoder.finish().unwrap()
+            };
+            assert_eq!(inflate(&raw).unwrap(), restored, "{code}: raw-DEFLATE fallback");
+            assert!(inflate(&packed[..packed.len() / 2]).is_err(), "{code}: truncated packed stream");
+        }
+    }
+
+    #[test]
+    fn packed_catalog_rejects_bad_indices_structure_and_expansion() {
+        let keys = vec!["\tShared source".into()];
+        assert_eq!(
+            reconstruct(r##"[[0,"translation\r\n"],[null,"# comment\n"]]"##, &keys, MAX_CATALOG_BYTES).unwrap(),
+            "\tShared source\ttranslation\r\n# comment\n"
+        );
+        for rows in [r#"[[1,"bad"]]"#, r#"[[-1,"bad"]]"#, r#"[[0,"truncated"]"#, r#"[[0]]"#] {
+            assert!(reconstruct(rows, &keys, MAX_CATALOG_BYTES).is_err(), "{rows}");
+        }
+        assert!(reconstruct(r#"[[0,"value"]]"#, &keys, 4).is_err(), "prefix expansion is bounded, not just encoded JSON");
+        assert!(reconstruct(r#"[[null,"123"],[null,"456"]]"#, &keys, 5).is_err(), "aggregate size is bounded");
+        assert_eq!(reconstruct("[]", &[], MAX_CATALOG_BYTES).unwrap(), "");
+        let too_many = format!("[{}]", std::iter::repeat_n("[null,\"\"]", MAX_PACKED_RECORDS + 1).collect::<Vec<_>>().join(","));
+        assert!(bounded_array::<(Option<usize>, String)>(&too_many).is_err(), "record allocation is bounded before collection");
+        let too_many_keys = format!("[{}]", std::iter::repeat_n("\"\"", MAX_PACKED_RECORDS + 1).collect::<Vec<_>>().join(","));
+        assert!(bounded_array::<String>(&too_many_keys).is_err(), "shared dictionary allocation is bounded");
+        assert!(inflate_raw(&PREFIXES[..PREFIXES.len() / 2]).and_then(|raw| bounded_array::<String>(&raw)).is_err(), "truncated dictionary");
+        assert!(bounded_array::<String>("[\"truncated\"").is_err(), "malformed dictionary");
+
+        use std::io::Write as _;
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(br#"[[18446744073709551615,"bad"]]"#).unwrap();
+        let mut source = PACKED_HEADER.to_vec();
+        source.extend(encoder.finish().unwrap());
+        assert!(inflate(&source).is_err());
+        let info: &'static LangInfo = Box::leak(Box::new(LangInfo {
+            code: "xx",
+            name: "invalid indexed catalog",
+            source: Box::leak(source.into_boxed_slice()),
+            plural: plural_none,
+            complete_menus: false,
+            catalog: OnceLock::new(),
+        }));
+        assert_eq!(info.text(), "");
+        assert_eq!(tr(Lang(info), "Layer"), "Layer");
+
+        let raw_text = "photocraft-i18n-packed-v1\n\tLayer\tRaw fallback\r\n";
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(raw_text.as_bytes()).unwrap();
+        assert_eq!(inflate(&encoder.finish().unwrap()).unwrap(), raw_text, "version markers cannot collide with raw catalog text");
     }
 
     /// Corrupt catalog data is an error (English is shown), not a panic.
