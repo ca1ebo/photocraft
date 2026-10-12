@@ -130,7 +130,6 @@ fn orientation_6_jpeg_converts_upright_and_rotates_back() {
         let mut v = serde_json::from_str::<Value>(&ok(bin().arg("info").arg(p))).unwrap();
         assert_eq!(v["name"], p.file_name().unwrap().to_str().unwrap());
         v.as_object_mut().unwrap().remove("file");
-        v.as_object_mut().unwrap().remove("name");
         v.as_object_mut().unwrap().remove("path");
         v
     };
