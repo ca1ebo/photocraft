@@ -775,6 +775,7 @@
 	Refine Strokes	Tracce di perfezionamento
 @plural	{n} item|{n} items	{n} elemento|{n} elementi
 	Auto	Automatico
+	Auto Add/Delete	Aggiunta/rimozione automatica
 
 # Dialogs and panels
 	(print to the printer)	(stampa sulla stampante)
