@@ -4,10 +4,11 @@
 //! Once the first finger owns a tool, later fingers cannot cancel it or move the view.
 //! Pinch zoom itself is applied by [`crate::wheel_nav`] (egui's multi-touch zoom factor).
 //!
-//! A short grace after a lone Touch Start lets the first finger use its tool immediately while
-//! leaving a window in which a staggered second finger can promote the gesture to navigation. If
-//! that promotion happens, the provisional stroke is aborted; if the first finger lifts first,
-//! its normal release commits the stroke.
+//! A grace after a lone Touch Start lets the first finger use its tool immediately while leaving a
+//! window in which a staggered second finger can promote the gesture to navigation. The window
+//! stays open while that first finger is stationary; moving it starts the short timeout. If
+//! promotion happens, the provisional stroke is aborted; if the first finger lifts first, its
+//! normal release commits the stroke.
 
 use egui::{Context, Event, Id, Pos2, TouchPhase, Vec2};
 
@@ -15,10 +16,14 @@ use crate::PhotocraftApp;
 
 /// Time to distinguish a staggered pinch from a single-finger tool, independent of frame rate.
 const PINCH_GRACE_SECONDS: f64 = 0.05;
+/// Ignore small contact jitter while deciding whether the first finger has moved.
+const PINCH_GRACE_MOVE_THRESHOLD: f32 = 2.0;
 
 #[derive(Clone, Copy, Default)]
 struct Grace {
-    /// A first contact is still waiting for a possible second finger.
+    /// The first contact's position while it is waiting for a possible second finger.
+    origin: Option<Pos2>,
+    /// The timeout starts only after the first contact leaves `origin`.
     started_at: Option<f64>,
     /// The first finger owns the tool until every contact is lifted.
     tool_owned: bool,
@@ -53,7 +58,7 @@ pub fn tool_owned(ctx: &Context) -> bool {
 }
 
 fn grace_pending(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp::<Grace>(grace_id()).is_some_and(|g| g.started_at.is_some()))
+    ctx.data(|d| d.get_temp::<Grace>(grace_id()).is_some_and(|g| !g.tool_owned && g.origin.is_some()))
 }
 
 /// Consume the one-shot deferred press armed when grace ends with a finger still down.
@@ -155,8 +160,8 @@ fn clear_grace(ctx: &Context) {
 /// whether this frame is multi-touch navigation-only (centroid pan / pinch).
 ///
 /// The first finger is allowed to start a tool during grace. A second finger in that window takes
-/// over navigation and aborts the provisional tool; otherwise the first finger becomes the tool
-/// owner when grace expires.
+/// over navigation and aborts the provisional tool. The first finger becomes the tool owner only
+/// after it moves and the timeout expires; lifting while stationary commits its normal release.
 pub fn update(app: &mut PhotocraftApp, ctx: &Context, eligible: bool) -> bool {
     if !eligible {
         app.touch_nav = false;
@@ -165,7 +170,13 @@ pub fn update(app: &mut PhotocraftApp, ctx: &Context, eligible: bool) -> bool {
     }
     let touches = touch_count(ctx);
     let (pointer_down, now) = ctx.input(|i| (i.pointer.any_down(), i.time));
-    let lone_start = touches == 1 && ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Touch { phase: TouchPhase::Start, .. })));
+    let (lone_start, start_pos) = ctx.input(|i| {
+        let start = i.events.iter().find_map(|event| match event {
+            Event::Touch { phase: TouchPhase::Start, pos, .. } => Some(*pos),
+            _ => None,
+        });
+        (touches == 1 && start.is_some(), start)
+    });
 
     if touches == 0 && !pointer_down {
         // All contacts and the Primary are up — drop grace. If Primary is still down but the
@@ -173,16 +184,28 @@ pub fn update(app: &mut PhotocraftApp, ctx: &Context, eligible: bool) -> bool {
         clear_grace(ctx);
     } else if lone_start && !app.touch_nav {
         with_grace(ctx, |g| {
-            if !g.tool_owned && g.started_at.is_none() {
-                g.started_at = Some(now);
+            if !g.tool_owned && g.origin.is_none() {
+                g.origin = start_pos;
             }
         });
     }
 
-    // Decide ownership before accepting a second finger. A sparse/slow frame cannot extend the
-    // window, and an idle browser repaints when the wait ends so the tool press is not lost.
+    // Keep the grace open while the first finger is still at its origin. Once it moves, start the
+    // short timeout; an idle browser repaints when the wait ends so the tool press is not lost.
+    let origin = ctx.data(|d| d.get_temp::<Grace>(grace_id()).and_then(|g| g.origin));
+    let first_moved = origin.is_some_and(|origin| {
+        ctx.input(|i| {
+            i.events.iter().any(|event| match event {
+                Event::Touch { phase: TouchPhase::Move, pos, .. } => origin.distance(*pos) > PINCH_GRACE_MOVE_THRESHOLD,
+                _ => false,
+            })
+        })
+    });
     let mut remaining = None;
     with_grace(ctx, |g| {
+        if g.started_at.is_none() && first_moved {
+            g.started_at = Some(now);
+        }
         if let Some(started_at) = g.started_at {
             let elapsed = now - started_at;
             if (0.0..PINCH_GRACE_SECONDS).contains(&elapsed) {
@@ -202,8 +225,9 @@ pub fn update(app: &mut PhotocraftApp, ctx: &Context, eligible: bool) -> bool {
         abort_tools(app, ctx);
     }
 
-    // During grace, a second contact may still promote this gesture to navigation. Once grace
-    // expires, the first finger owns the tool and later contacts remain part of the stroke.
+    // During grace, a second contact may still promote this gesture to navigation. Once the
+    // moved-contact timeout expires, the first finger owns the tool and later contacts remain in
+    // the stroke.
     let nav = app.touch_nav || ((!tool_owned(ctx) || grace_pending(ctx)) && active_this_frame(false, touches));
     if nav {
         abort_tools(app, ctx);

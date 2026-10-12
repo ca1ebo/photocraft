@@ -1005,6 +1005,28 @@ fn quick_single_touch_commits_before_pinch_grace_expires() {
     assert!(h.state().session.active().unwrap().revision > revision, "a short touch must commit a stroke");
 }
 
+#[test]
+fn stationary_single_touch_keeps_pinch_grace_open() {
+    // Holding the first finger still must not consume the grace timeout. A second finger can
+    // still promote the gesture even after more than 50 ms of stationary contact.
+    let mut h = touch_harness();
+    h.state_mut().ui.tool = crate::state::Tool::Brush;
+    h.state_mut().run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0}})).unwrap();
+    let a = h.state().last_canvas_rect.center();
+    h.hover_at(a);
+    run_touch_steps(&mut h, 1);
+    h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a)]);
+    run_touch_steps(&mut h, 1);
+    run_touch_steps(&mut h, 8);
+    assert!(!crate::touch_nav::tool_owned(&h.ctx), "stationary contact must keep the grace window open");
+    assert!(h.state().live_stroke.is_some(), "the stationary first finger keeps its tool active");
+
+    h.input_mut().events.push(touch(2, egui::TouchPhase::Start, a + vec2(48.0, 0.0)));
+    run_touch_steps(&mut h, 1);
+    assert!(h.state().touch_nav, "a delayed second finger must still acquire navigation while stationary");
+    assert!(h.state().live_stroke.is_none() && h.state().drag.is_none(), "navigation must abort the provisional stroke");
+}
+
 fn touch_view(h: &Harness<'static, PhotocraftApp>) -> ([f32; 2], f32, f32) {
     let view = &h.state().ui.views[0];
     (view.center, view.zoom, view.rotation)
@@ -1138,6 +1160,7 @@ fn a_late_second_finger_preserves_the_first_fingers_stroke_until_its_release() {
         let a = p + vec2(40.0, 12.0);
         h.input_mut().events.extend([egui::Event::PointerMoved(a), touch(1, egui::TouchPhase::Move, a)]);
         run_touch_steps(&mut h, 1);
+        run_touch_steps(&mut h, 6);
         assert!(h.state().live_stroke.is_some(), "one finger must paint after grace expires");
         let points = h.state().drag.as_ref().unwrap().points.clone();
 
