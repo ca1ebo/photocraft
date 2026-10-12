@@ -1,9 +1,11 @@
 //! A PDF binder is inspected before any editing documents are created.
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{collections::VecDeque, sync::mpsc};
 
 use crate::PhotocraftApp;
+#[cfg(not(target_arch = "wasm32"))]
 use photocraft_engine::jobs::OpenSource;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,22 +35,17 @@ impl ThumbnailSize {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Picker {
     name: String,
     path: Option<String>,
     bytes: Arc<Vec<u8>>,
     sizes: Vec<(f32, f32)>,
-    #[cfg(not(target_arch = "wasm32"))]
     selected: Vec<bool>,
-    #[cfg(not(target_arch = "wasm32"))]
     anchor: Option<usize>,
-    #[cfg(not(target_arch = "wasm32"))]
     preview: usize,
-    #[cfg(not(target_arch = "wasm32"))]
     loading: Option<(usize, mpsc::Receiver<Preview>)>,
-    #[cfg(not(target_arch = "wasm32"))]
     thumbnails: VecDeque<(usize, Thumbnail)>,
-    #[cfg(not(target_arch = "wasm32"))]
     thumbnail_size: ThumbnailSize,
     resolution: f32,
     pub slot: Option<usize>,
@@ -56,28 +53,31 @@ pub(crate) struct Picker {
     pub target: Option<photocraft_doc::DocId>,
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) struct Picker {
+    pub slot: Option<usize>,
+    pub order: Option<crate::jobs_ui::OpenOrder>,
+    pub target: Option<photocraft_doc::DocId>,
+    _unavailable: (),
+}
+
 pub(crate) fn is_pdf(name: &str, bytes: &[u8]) -> bool {
     name.to_ascii_lowercase().ends_with(".pdf") || bytes.starts_with(b"%PDF-")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn queue(app: &mut PhotocraftApp, name: &str, path: Option<String>, bytes: &[u8]) -> Result<(), String> {
     let sizes = photocraft_io::pdf::page_sizes(bytes).map_err(|e| e.to_string())?;
     app.pdf_pickers.push_back(Picker {
         name: name.into(),
         path,
         bytes: Arc::new(bytes.to_vec()),
-        #[cfg(not(target_arch = "wasm32"))]
         selected: (0..sizes.len()).map(|i| i == 0).collect(),
         sizes,
-        #[cfg(not(target_arch = "wasm32"))]
         anchor: Some(0),
-        #[cfg(not(target_arch = "wasm32"))]
         preview: 0,
-        #[cfg(not(target_arch = "wasm32"))]
         loading: None,
-        #[cfg(not(target_arch = "wasm32"))]
         thumbnails: VecDeque::new(),
-        #[cfg(not(target_arch = "wasm32"))]
         thumbnail_size: ThumbnailSize::default(),
         resolution: 144.0,
         slot: None,
@@ -89,8 +89,14 @@ pub(crate) fn queue(app: &mut PhotocraftApp, name: &str, path: Option<String>, b
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn queue(_app: &mut PhotocraftApp, _name: &str, _path: Option<String>, bytes: &[u8]) -> Result<(), String> {
+    photocraft_io::pdf::page_sizes(bytes).map(|_| ()).map_err(|e| e.to_string())
+}
+
 impl PhotocraftApp {
     /// Confirm pages using the destination captured when the picker opened.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn confirm_pdf_pages(&mut self, pages: &[usize]) -> Result<(), String> {
         let p = self.pdf_pickers.front().ok_or("no PDF is waiting for a page selection")?;
         let Some(target) = p.target else { return self.open_pdf_pages(pages) };
@@ -117,6 +123,7 @@ impl PhotocraftApp {
     }
 
     /// Set the raster resolution for the pending open/drop picker.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_pdf_import_resolution(&mut self, resolution: f32) -> Result<(), String> {
         photocraft_io::pdf::ImportOptions { resolution }.validate().map_err(|e| e.to_string())?;
         self.pdf_pickers.front_mut().ok_or("no PDF is waiting for a page selection")?.resolution = resolution;
@@ -124,11 +131,13 @@ impl PhotocraftApp {
     }
 
     /// The pending PDF binder's page count. No page is opened until confirmed.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn pending_pdf_pages(&self) -> Option<usize> {
         self.pdf_pickers.front().map(|p| p.sizes.len())
     }
 
     /// Confirm zero-based page indices from the PDF picker. Each becomes a separate tab.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open_pdf_pages(&mut self, pages: &[usize]) -> Result<(), String> {
         let p = self.pdf_pickers.front().ok_or("no PDF is waiting for a page selection")?;
         if pages.is_empty() || pages.iter().any(|&i| i >= p.sizes.len()) {
@@ -178,6 +187,27 @@ impl PhotocraftApp {
         self.pdf_pickers.pop_front();
         crate::jobs_ui::end_batch(self);
         Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn confirm_pdf_pages(&mut self, _pages: &[usize]) -> Result<(), String> {
+        Err("no PDF is waiting for a page selection".into())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_pdf_import_resolution(&mut self, resolution: f32) -> Result<(), String> {
+        photocraft_io::pdf::ImportOptions { resolution }.validate().map_err(|e| e.to_string())?;
+        Err("no PDF is waiting for a page selection".into())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn pending_pdf_pages(&self) -> Option<usize> {
+        None
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn open_pdf_pages(&mut self, _pages: &[usize]) -> Result<(), String> {
+        Err("no PDF is waiting for a page selection".into())
     }
 
     /// Dismiss the current picker without creating or changing a document.

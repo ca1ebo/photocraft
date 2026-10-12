@@ -416,6 +416,7 @@ impl Session {
     /// [`Session::open_document`] (Color Settings policies apply). `name` names the document.
     /// The job's result is `{document, name, warnings, color}`; on wasm it runs inline.
     pub fn start_open(&mut self, name: &str, source: OpenSource) -> Result<Started> {
+        #[cfg(not(target_arch = "wasm32"))]
         let split_pdf = matches!(&source, OpenSource::PdfPages { .. });
         let label = format!("Opening {name}");
         let name_w = name.to_string();
@@ -447,6 +448,7 @@ impl Session {
                 })
             },
             move |s, r: photocraft_io::ImportResult| {
+                #[cfg(not(target_arch = "wasm32"))]
                 if split_pdf {
                     let documents = pdf_page_documents(&r.document)?;
                     let mut indices = Vec::new();
