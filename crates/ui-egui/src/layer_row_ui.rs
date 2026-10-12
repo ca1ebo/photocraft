@@ -16,6 +16,17 @@ use std::sync::Arc;
 use crate::icons;
 use crate::theme::{self, Tokens};
 
+/// The name the UI shows for `layer`. The Background layer is stored, and recognised by other
+/// code, under the English name "Background" (Photoshop files carry it too), so only its display
+/// follows the UI language ("Hintergrund"); any other layer shows the name it has.
+pub(crate) fn display_name(layer: &Layer) -> std::borrow::Cow<'_, str> {
+    if layer.name == "Background" && layer.locks.transparency {
+        std::borrow::Cow::Borrowed(crate::i18n::t("Background"))
+    } else {
+        std::borrow::Cow::Borrowed(&layer.name)
+    }
+}
+
 /// Space kept free at a row's right edge: the overlay scrollbar sits there.
 pub const RIGHT_PAD: f32 = 10.0;
 /// Gap between indicators, and between the name and the first indicator.
