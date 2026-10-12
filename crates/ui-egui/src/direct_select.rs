@@ -1,6 +1,7 @@
-//! Direct Selection tool (A, #790), the Convert Point tool (#3204), and the Pen's ⌘/Ctrl (Direct
-//! Selection) and ⌥/Alt (Convert Point) modifiers, as in Photoshop. It edits the paths the canvas
-//! shows: the targeted vector mask or the active shape layer's path, and the work or selected saved path.
+//! Direct Selection tool (A, #790), the Convert Point tool (#3204), the Pens' ⌘/Ctrl (Direct
+//! Selection: the Pen, Freeform Pen and Curvature Pen) and the Pen's ⌥/Alt (Convert Point)
+//! modifiers, as in Photoshop. It edits the paths the canvas shows: the targeted vector mask or
+//! the active shape layer's path, and the work or selected saved path.
 //!
 //! * Click an anchor to select it (⇧ adds or removes, ⌥ selects its whole subpath), drag on empty
 //!   canvas to marquee-select anchors, click empty canvas to deselect.
@@ -184,10 +185,12 @@ impl Edit {
     }
 }
 
-/// Is Direct Selection what the pointer does now: its own tool, or the Pen, an anchor point tool
-/// or Convert Point with ⌘/Ctrl held.
+/// Is Direct Selection what the pointer does now: its own tool, or a Pen (the Pen, Freeform Pen
+/// or Curvature Pen), an anchor point tool or Convert Point with ⌘/Ctrl held.
 fn direct(tool: Tool, mods: Modifiers) -> bool {
-    tool == Tool::DirectSelection || (matches!(tool, Tool::Pen | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint) && mods.command)
+    tool == Tool::DirectSelection
+        || (matches!(tool, Tool::Pen | Tool::FreeformPen | Tool::CurvaturePen | Tool::AddAnchorPoint | Tool::DeleteAnchorPoint | Tool::ConvertPoint)
+            && mods.command)
 }
 
 /// Is Convert Point what the pointer does now: its own tool, or the Pen with ⌥ held while no path
@@ -311,9 +314,17 @@ pub fn pointer(app: &mut PhotocraftApp, ev: ToolEvent, mods: Modifiers) -> bool 
             if !(direct(tool, mods) || convert) {
                 return false;
             }
-            if tool == Tool::Pen && !pen_idle {
+            if !pen_idle && tool != Tool::DirectSelection {
                 // ⌘-click ends the path being drawn, which becomes editable, as in Photoshop.
                 crate::vector_ui::pen_commit(app, false);
+                if app.ui.pen.is_some() {
+                    app.ui.direct_selection.cancelled_drag = true;
+                    return true;
+                }
+            }
+            if tool == Tool::FreeformPen {
+                // The same for a Freeform Pen path waiting for its next ⌥-click.
+                crate::lasso_ui::commit(app);
                 if app.ui.pen.is_some() {
                     app.ui.direct_selection.cancelled_drag = true;
                     return true;
@@ -504,3 +515,65 @@ pub fn draw_overlay(app: &PhotocraftApp, painter: &egui::Painter, to_scr: &dyn F
 #[cfg(test)]
 #[path = "direct_select_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod freeform_command_tests {
+    use super::*;
+
+    fn app(tool: Tool) -> PhotocraftApp {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+        for name in ["work", "Saved drawing"] {
+            app.run("path.set", json!({"name": name, "path":{"subpaths":[{"knots":[[20,20],[120,20]]}]}})).unwrap();
+        }
+        app.sync_views();
+        app.ui.tool = tool;
+        app.ui.selected_path = Some("Saved drawing".into());
+        app
+    }
+
+    #[test]
+    fn command_with_freeform_and_curvature_edits_the_selected_saved_path_after_modifier_release() {
+        for tool in [Tool::FreeformPen, Tool::CurvaturePen] {
+            let mut app = app(tool);
+            let original = app.session.active().unwrap().doc.clone();
+            let n = app.session.active().unwrap().history.past_len();
+            let command = Modifiers { command: true, ctrl: true, ..Default::default() };
+            assert!(pointer(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, command));
+            assert_eq!(app.ui.direct_selection.target, Some(PathRef::Saved("Saved drawing".into())));
+            assert!(captured_drag(&app));
+            assert!(pointer(&mut app, ToolEvent::Move { x: 30.0, y: 40.0, pressure: 1.0 }, Modifiers::NONE));
+            assert!(pointer(&mut app, ToolEvent::Up { x: 30.0, y: 40.0 }, Modifiers::NONE));
+            let st = app.session.active().unwrap();
+            assert_eq!(st.doc.work_path, original.work_path);
+            assert_eq!(st.doc.paths[0].path.subpaths[0].knots[0].anchor, Point::new(30.0, 40.0));
+            assert_eq!(st.history.past_len(), n + 1);
+            assert!(app.ui.direct_selection.owner.as_ref().unwrap().valid(&app));
+            assert!(!captured_drag(&app));
+            assert!(app.session.undo());
+            assert_eq!(app.session.active().unwrap().doc.paths, original.paths);
+        }
+    }
+
+    #[test]
+    fn command_cannot_edit_an_existing_path_when_the_freeform_trace_failed_to_finish() {
+        let mut app = app(Tool::FreeformPen);
+        let original = app.session.active().unwrap().doc.clone();
+        let n = app.session.active().unwrap().history.past_len();
+        for [x, y] in [[40.0, 60.0], [1e40, 60.0], [140.0, 80.0]] {
+            assert!(crate::lasso_ui::pointer(&mut app, ToolEvent::Down { x, y, pressure: 1.0 }, Modifiers::ALT));
+            assert!(crate::lasso_ui::pointer(&mut app, ToolEvent::Up { x, y }, Modifiers::ALT));
+        }
+        let command = Modifiers { command: true, ctrl: true, ..Default::default() };
+        assert!(pointer(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, command));
+        let pen = app.ui.pen.as_ref().expect("failed Freeform commit must preserve its fitted draft");
+        assert!(pen.commit_failed && pen.owner.as_ref().unwrap().valid(&app));
+        assert!(app.ui.direct_selection.drag.is_none());
+        assert!(app.ui.direct_selection.cancelled_drag);
+        assert!(pointer(&mut app, ToolEvent::Up { x: 30.0, y: 40.0 }, command));
+        assert!(app.ui.direct_selection.drag.is_none());
+        assert_eq!(app.session.active().unwrap().doc.paths, original.paths);
+        assert_eq!(app.session.active().unwrap().doc.work_path, original.work_path);
+        assert_eq!(app.session.active().unwrap().history.past_len(), n);
+    }
+}

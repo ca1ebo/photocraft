@@ -115,7 +115,7 @@ pub(super) fn paint(painter: &Painter, at: Pos2, state: PenCursor) -> bool {
     }
     let ctx = painter.ctx();
     let scale = ctx.pixels_per_point();
-    let Some(image) = cached_image(ctx, Shape::Pen(state), scale) else { return false };
+    let Some(image) = cached_image(ctx, &Shape::Pen(state), scale) else { return false };
     let min = at - egui::vec2(f32::from(image.hotspot[0]), f32::from(image.hotspot[1])) / scale;
     let rect = egui::Rect::from_min_size(min, egui::vec2(f32::from(image.size[0]), f32::from(image.size[1])) / scale);
     if !rect.is_finite() {

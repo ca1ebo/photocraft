@@ -8,6 +8,23 @@ use serde_json::json;
 
 const PEN_STATES: [PenCursor; 6] = [PenCursor::New, PenCursor::Draw, PenCursor::Close, PenCursor::Add, PenCursor::Delete, PenCursor::Convert];
 
+#[test]
+fn pen_and_shaped_brush_bitmaps_do_not_reuse_each_others_cache() {
+    let ctx = egui::Context::default();
+    let brush = Shape::Outline { rings: vec![vec![vec2(-10.0, -6.0), vec2(10.0, -6.0), vec2(10.0, 6.0), vec2(-10.0, 6.0)]].into(), centre: true };
+    for scale in [1.0, 1.5, 2.0] {
+        let before = cached_image(&ctx, &brush, scale).unwrap();
+        for state in PEN_STATES {
+            let pen = cached_image(&ctx, &Shape::Pen(state), scale).unwrap();
+            assert_eq!(pen.rgba, rasterize(&Shape::Pen(state), scale).unwrap().rgba);
+            assert_ne!(pen.rgba, before.rgba);
+        }
+        let after = cached_image(&ctx, &brush, scale).unwrap();
+        assert_eq!(after.rgba, before.rgba);
+        assert_eq!(after.hotspot, before.hotspot);
+    }
+}
+
 fn alpha(image: &CustomCursorImage, x: u16, y: u16) -> u8 {
     image.rgba[(usize::from(y) * usize::from(image.size[0]) + usize::from(x)) * 4 + 3]
 }
@@ -23,7 +40,7 @@ fn frame(ctx: &egui::Context, draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutp
 fn bitmap_has_a_transparent_hotspot_and_the_correct_radius_at_each_dpi() {
     for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
         let radius = 20.0;
-        let image = rasterize(Shape::Circle { radius, centre: false }, scale).unwrap();
+        let image = rasterize(&Shape::Circle { radius, centre: false }, scale).unwrap();
         let [x, y] = image.hotspot;
         assert_eq!(image.size, [2 * x + 1, 2 * y + 1]);
         assert_eq!(image.rgba.len(), usize::from(image.size[0]).pow(2) * 4);
@@ -40,13 +57,13 @@ fn bitmap_has_a_transparent_hotspot_and_the_correct_radius_at_each_dpi() {
 
 #[test]
 fn precise_and_tip_centre_crosshairs_have_distinct_hotspots() {
-    let ring = rasterize(Shape::Circle { radius: 20.0, centre: true }, 1.0).unwrap();
+    let ring = rasterize(&Shape::Circle { radius: 20.0, centre: true }, 1.0).unwrap();
     assert!(alpha(&ring, ring.hotspot[0], ring.hotspot[1]) > 230);
-    let precise = rasterize(Shape::Crosshair { length: 8.0, gap: 2.0 }, 1.0).unwrap();
+    let precise = rasterize(&Shape::Crosshair { length: 8.0, gap: 2.0 }, 1.0).unwrap();
     let [x, y] = precise.hotspot;
     assert_eq!(alpha(&precise, x, y), 0);
     assert!(alpha(&precise, x + 5, y) > 230);
-    let solid = rasterize(Shape::Crosshair { length: 6.0, gap: 0.0 }, 1.0).unwrap();
+    let solid = rasterize(&Shape::Crosshair { length: 6.0, gap: 0.0 }, 1.0).unwrap();
     assert!(alpha(&solid, solid.hotspot[0], solid.hotspot[1]) > 230);
 }
 
@@ -54,7 +71,7 @@ fn precise_and_tip_centre_crosshairs_have_distinct_hotspots() {
 /// larger one falls back to the painted outline. Windows takes far larger cursors.
 #[test]
 fn cursor_bitmaps_stay_within_the_platform_limit() {
-    let fits = |radius: f32| rasterize(Shape::Circle { radius, centre: false }, 1.0).map(|i| i.size[0]);
+    let fits = |radius: f32| rasterize(&Shape::Circle { radius, centre: false }, 1.0).map(|i| i.size[0]);
     assert!(fits(100.0).is_some_and(|side| side <= 255));
     assert_eq!(fits(200.0).is_some(), cfg!(target_os = "windows"));
     assert!(fits(200.0).is_none_or(|side| side <= 2048));
@@ -63,21 +80,21 @@ fn cursor_bitmaps_stay_within_the_platform_limit() {
 #[test]
 fn hostile_sizes_are_rejected_before_allocating() {
     for radius in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0, f32::MAX, 2048.0] {
-        assert!(rasterize(Shape::Circle { radius, centre: false }, 1.0).is_none());
+        assert!(rasterize(&Shape::Circle { radius, centre: false }, 1.0).is_none());
     }
     for scale in [f32::NAN, f32::INFINITY, -1.0, 0.0, f32::MAX] {
-        assert!(rasterize(Shape::Circle { radius: 20.0, centre: false }, scale).is_none());
+        assert!(rasterize(&Shape::Circle { radius: 20.0, centre: false }, scale).is_none());
     }
     for (length, gap) in [(1.0, 2.0), (8.0, -1.0), (f32::NAN, 0.0), (8.0, f32::NAN)] {
-        assert!(rasterize(Shape::Crosshair { length, gap }, 1.0).is_none());
+        assert!(rasterize(&Shape::Crosshair { length, gap }, 1.0).is_none());
     }
 }
 
 #[test]
 fn hand_bitmaps_are_outlined_hands_around_a_centred_hotspot_at_each_dpi() {
     for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
-        let open = rasterize(Shape::Hand { closed: false }, scale).unwrap();
-        let fist = rasterize(Shape::Hand { closed: true }, scale).unwrap();
+        let open = rasterize(&Shape::Hand { closed: false }, scale).unwrap();
+        let fist = rasterize(&Shape::Hand { closed: true }, scale).unwrap();
         for image in [&open, &fist] {
             let [x, y] = image.hotspot;
             assert_eq!(image.size, [2 * x + 1, 2 * y + 1]);
@@ -95,7 +112,7 @@ fn hand_bitmaps_are_outlined_hands_around_a_centred_hotspot_at_each_dpi() {
 
 #[test]
 fn hand_bitmap_is_a_straight_rgba_silhouette_outlined_outside_the_hand() {
-    let image = rasterize(Shape::Hand { closed: false }, 1.0).unwrap();
+    let image = rasterize(&Shape::Hand { closed: false }, 1.0).unwrap();
     let side = usize::from(image.size[0]);
     let px = |x: usize, y: usize| <[u8; 4]>::try_from(&image.rgba[(y * side + x) * 4..][..4]).unwrap();
     let mid = side / 2;
@@ -125,8 +142,8 @@ fn hand_bitmap_is_a_straight_rgba_silhouette_outlined_outside_the_hand() {
 #[test]
 fn hostile_scales_get_no_hand_bitmap() {
     for scale in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0, f32::MAX, 500.0] {
-        assert!(rasterize(Shape::Hand { closed: false }, scale).is_none(), "{scale}");
-        assert!(rasterize(Shape::Hand { closed: true }, scale).is_none(), "{scale}");
+        assert!(rasterize(&Shape::Hand { closed: false }, scale).is_none(), "{scale}");
+        assert!(rasterize(&Shape::Hand { closed: true }, scale).is_none(), "{scale}");
     }
 }
 
@@ -147,7 +164,7 @@ fn the_hand_is_a_bitmap_only_where_the_os_has_none() {
             ui.ctx().set_cursor_icon(icon);
         });
         let image = bitmap.platform_output.cursor_image.expect("Windows has no stock hand");
-        assert_eq!(image.rgba, rasterize(Shape::Hand { closed }, 1.0).unwrap().rgba);
+        assert_eq!(image.rgba, rasterize(&Shape::Hand { closed }, 1.0).unwrap().rgba);
         assert_eq!(bitmap.platform_output.cursor_icon, CursorIcon::Crosshair, "visible fallback if the OS rejects a bitmap");
     }
     let open = hand_with(&ctx, false, true);
@@ -159,13 +176,13 @@ fn the_hand_is_a_bitmap_only_where_the_os_has_none() {
 fn unchanged_geometry_reuses_the_os_upload_and_dpi_invalidates_it() {
     let ctx = egui::Context::default();
     let shape = Shape::Circle { radius: 20.0, centre: false };
-    let a = cached_image(&ctx, shape, 1.0).unwrap();
-    let b = cached_image(&ctx, shape, 1.0).unwrap();
+    let a = cached_image(&ctx, &shape, 1.0).unwrap();
+    let b = cached_image(&ctx, &shape, 1.0).unwrap();
     assert!(Arc::ptr_eq(&a.rgba, &b.rgba));
-    let scaled = cached_image(&ctx, shape, 2.0).unwrap();
+    let scaled = cached_image(&ctx, &shape, 2.0).unwrap();
     assert!(!Arc::ptr_eq(&a.rgba, &scaled.rgba));
     assert!(scaled.size[0] > a.size[0]);
-    let larger = cached_image(&ctx, Shape::Circle { radius: 40.0, centre: false }, 2.0).unwrap();
+    let larger = cached_image(&ctx, &Shape::Circle { radius: 40.0, centre: false }, 2.0).unwrap();
     assert!(larger.size[0] > scaled.size[0]);
 }
 
@@ -173,7 +190,7 @@ fn unchanged_geometry_reuses_the_os_upload_and_dpi_invalidates_it() {
 fn lifecycle_clears_sticky_images_and_respects_later_widgets() {
     let ctx = egui::Context::default();
     ctx.add_plugin(CursorLifecycle);
-    let image = rasterize(Shape::Circle { radius: 20.0, centre: false }, 1.0).unwrap();
+    let image = rasterize(&Shape::Circle { radius: 20.0, centre: false }, 1.0).unwrap();
     let output = frame(&ctx, |ui| {
         ui.ctx().set_cursor_image(Some(image.clone()));
         ui.ctx().set_cursor_icon(CursorIcon::None);
@@ -235,8 +252,8 @@ fn write_cursor_preview() {
                 rgba[(y * width + x) * 4..(y * width + x) * 4 + 3].fill(background);
             }
         }
-        for (row, &(shape, scale)) in cases.iter().enumerate() {
-            let image = rasterize(shape, scale).unwrap();
+        for (row, (shape, scale)) in cases.iter().enumerate() {
+            let image = rasterize(shape, *scale).unwrap();
             let side = usize::from(image.size[0]);
             let x0 = col * 200 + 100 - usize::from(image.hotspot[0]);
             let y0 = row * 100 + 50 - usize::from(image.hotspot[1]);
@@ -308,7 +325,7 @@ fn brush_hover_uses_an_os_bitmap_that_survives_motion_but_not_tool_or_panel_chan
     let hand = h.output().platform_output.cursor_image.clone();
     if cfg!(target_os = "windows") {
         let hand = hand.expect("the Hand's open hand reaches the OS as a bitmap");
-        assert_eq!(hand.rgba, rasterize(Shape::Hand { closed: false }, h.ctx.pixels_per_point()).unwrap().rgba);
+        assert_eq!(hand.rgba, rasterize(&Shape::Hand { closed: false }, h.ctx.pixels_per_point()).unwrap().rgba);
     } else {
         assert!(hand.is_none(), "the OS draws the hand");
         assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::Grab);
@@ -347,14 +364,14 @@ fn painting_preference_and_zoom_change_the_native_cursor_without_changing_pointe
 fn pen_states_share_the_nib_hotspot_and_scale_the_same_artwork() {
     let mut previous_size = 0;
     for scale in [1.0, 1.5, 2.0] {
-        let draw = rasterize(Shape::Pen(PenCursor::Draw), scale).unwrap();
+        let draw = rasterize(&Shape::Pen(PenCursor::Draw), scale).unwrap();
         assert!(draw.size[0] > previous_size);
         previous_size = draw.size[0];
         let hot = 1 + (2.3 / 24.0 * (20.0 * scale).ceil()).round() as u16;
         assert_eq!(draw.hotspot, [hot, hot]);
         assert!(alpha(&draw, hot, hot) > 100, "the pointer is on the nib");
         for state in [PenCursor::New, PenCursor::Close, PenCursor::Add, PenCursor::Delete] {
-            let image = rasterize(Shape::Pen(state), scale).unwrap();
+            let image = rasterize(&Shape::Pen(state), scale).unwrap();
             assert_eq!(image.hotspot, draw.hotspot);
             assert_eq!(image.size, draw.size);
             assert_ne!(image.rgba, draw.rgba, "the badge belongs to the OS image");
@@ -365,7 +382,7 @@ fn pen_states_share_the_nib_hotspot_and_scale_the_same_artwork() {
                 assert_eq!(&image.rgba[start..start + side / 2 * 4], &draw.rgba[start..start + side / 2 * 4]);
             }
         }
-        let images = PEN_STATES.map(|state| rasterize(Shape::Pen(state), scale).unwrap());
+        let images = PEN_STATES.map(|state| rasterize(&Shape::Pen(state), scale).unwrap());
         for (index, image) in images.iter().enumerate() {
             assert_eq!(image.size, draw.size);
             assert_eq!(image.hotspot, draw.hotspot);
@@ -379,8 +396,8 @@ fn pen_states_share_the_nib_hotspot_and_scale_the_same_artwork() {
 #[test]
 fn pen_point_editing_marks_show_plus_minus_and_a_corner_without_the_nib() {
     for scale in [1.0, 1.5, 2.0] {
-        let add = rasterize(Shape::Pen(PenCursor::Add), scale).unwrap();
-        let delete = rasterize(Shape::Pen(PenCursor::Delete), scale).unwrap();
+        let add = rasterize(&Shape::Pen(PenCursor::Add), scale).unwrap();
+        let delete = rasterize(&Shape::Pen(PenCursor::Delete), scale).unwrap();
         let badge = |x: f32, y: f32| [1 + (x * scale).round() as u16, 1 + (y * scale).round() as u16];
         let [x, y] = badge(24.0, 7.5);
         assert!(alpha(&add, x, y) > 100, "the plus has a vertical arm");
@@ -389,7 +406,7 @@ fn pen_point_editing_marks_show_plus_minus_and_a_corner_without_the_nib() {
         assert!(alpha(&add, x, y) > 100);
         assert!(alpha(&delete, x, y) > 100, "both marks have a horizontal arm");
 
-        let convert = rasterize(Shape::Pen(PenCursor::Convert), scale).unwrap();
+        let convert = rasterize(&Shape::Pen(PenCursor::Convert), scale).unwrap();
         let [hx, hy] = convert.hotspot;
         assert!(alpha(&convert, hx, hy) > 100, "the corner vertex is the pointer");
         for [dx, dy] in [[6.0, 15.0], [15.0, 6.0]] {
@@ -397,7 +414,7 @@ fn pen_point_editing_marks_show_plus_minus_and_a_corner_without_the_nib() {
         }
         let inside = (5.0 * scale).round() as u16;
         assert_eq!(alpha(&convert, hx + inside, hy + inside), 0, "the corner interior has no old nib");
-        let draw = rasterize(Shape::Pen(PenCursor::Draw), scale).unwrap();
+        let draw = rasterize(&Shape::Pen(PenCursor::Draw), scale).unwrap();
         assert!(alpha(&draw, hx + inside, hy + inside) > 0, "the old nib crosses the corner interior");
     }
 }
@@ -406,7 +423,7 @@ fn pen_point_editing_marks_show_plus_minus_and_a_corner_without_the_nib() {
 fn pen_nib_and_badges_remain_visible_on_dark_light_and_gray_backgrounds() {
     for state in PEN_STATES {
         for scale in [1.0, 1.5, 2.0] {
-            let image = rasterize(Shape::Pen(state), scale).unwrap();
+            let image = rasterize(&Shape::Pen(state), scale).unwrap();
             let side = usize::from(image.size[0]);
             for background in [0.0_f32, 128.0, 255.0] {
                 let visible = |pixel: &[u8]| {
@@ -429,19 +446,19 @@ fn pen_nib_and_badges_remain_visible_on_dark_light_and_gray_backgrounds() {
 fn pen_rejects_hostile_scales_and_reuses_unchanged_state_and_dpi() {
     for state in PEN_STATES {
         for scale in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0, f32::MAX, 1000.0] {
-            assert!(rasterize(Shape::Pen(state), scale).is_none(), "{state:?}, {scale}");
+            assert!(rasterize(&Shape::Pen(state), scale).is_none(), "{state:?}, {scale}");
         }
         let ctx = egui::Context::default();
-        let first = cached_image(&ctx, Shape::Pen(state), 1.0).unwrap();
-        let repeated = cached_image(&ctx, Shape::Pen(state), 1.0).unwrap();
+        let first = cached_image(&ctx, &Shape::Pen(state), 1.0).unwrap();
+        let repeated = cached_image(&ctx, &Shape::Pen(state), 1.0).unwrap();
         assert!(Arc::ptr_eq(&first.rgba, &repeated.rgba));
-        let scaled = cached_image(&ctx, Shape::Pen(state), 2.0).unwrap();
+        let scaled = cached_image(&ctx, &Shape::Pen(state), 2.0).unwrap();
         assert!(!Arc::ptr_eq(&first.rgba, &scaled.rgba));
         assert!(scaled.size[0] > first.size[0]);
     }
     let ctx = egui::Context::default();
-    let new = cached_image(&ctx, Shape::Pen(PenCursor::New), 1.0).unwrap();
-    let close = cached_image(&ctx, Shape::Pen(PenCursor::Close), 1.0).unwrap();
+    let new = cached_image(&ctx, &Shape::Pen(PenCursor::New), 1.0).unwrap();
+    let close = cached_image(&ctx, &Shape::Pen(PenCursor::Close), 1.0).unwrap();
     assert!(!Arc::ptr_eq(&new.rgba, &close.rgba));
 }
 
@@ -453,7 +470,7 @@ fn pen_painter_fallback_uses_the_bitmap_pixels_hotspot_and_cached_texture() {
         let mut output = ctx.run_ui(Default::default(), |ui| {
             assert!(pen::paint(ui.painter(), at, state));
         });
-        let image = rasterize(Shape::Pen(state), ctx.pixels_per_point()).unwrap();
+        let image = rasterize(&Shape::Pen(state), ctx.pixels_per_point()).unwrap();
         let mesh = output.shapes.iter().find_map(|s| if let egui::Shape::Mesh(m) = &s.shape { Some(m) } else { None }).unwrap();
         let texture = &output.textures_delta.set.get(&mesh.texture_id).unwrap().last().unwrap().image;
         let egui::ImageData::Color(texture) = texture;
@@ -486,7 +503,7 @@ fn pen_native_states_are_os_images_without_painted_overlays() {
             ui.ctx().set_cursor_icon(pen(ui.painter(), egui::pos2(100.0, 100.0), state));
         });
         let image = output.platform_output.cursor_image.unwrap();
-        assert_eq!(image.rgba, rasterize(Shape::Pen(state), native_scale(&ctx)).unwrap().rgba);
+        assert_eq!(image.rgba, rasterize(&Shape::Pen(state), native_scale(&ctx)).unwrap().rgba);
         assert!(output.shapes.iter().all(|s| matches!(s.shape, egui::Shape::Noop)));
         assert_eq!(output.platform_output.cursor_icon, CursorIcon::Crosshair);
     }
@@ -505,7 +522,7 @@ fn write_pen_cursor_preview() {
         }
         for (dpi, scale) in [1.0, 1.5, 2.0].into_iter().enumerate() {
             for (state_index, state) in PEN_STATES.into_iter().enumerate() {
-                let image = rasterize(Shape::Pen(state), scale).unwrap();
+                let image = rasterize(&Shape::Pen(state), scale).unwrap();
                 let side = usize::from(image.size[0]);
                 let x0 = col * 200 + 75 - usize::from(image.hotspot[0]);
                 let y0 = (dpi * PEN_STATES.len() + state_index) * 100 + 25 - usize::from(image.hotspot[1]);

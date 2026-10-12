@@ -418,7 +418,7 @@ fn freeform_finish_uses_its_captured_saved_path_and_rejects_foreign_documents() 
     let (original, work, n) = (path(&app, "Saved drawing"), path(&app, "work"), steps(&app));
     app.ui.selected_path = Some("work".into());
     app.ui.tool_options.vector_mode = "shape".into();
-    vector_ui::freeform_finish_owned(&mut app, &points, owner);
+    vector_ui::freeform_finish_owned(&mut app, &points, &[], owner);
     assert_eq!(path(&app, "Saved drawing").subpaths.len(), 2);
     assert_eq!(path(&app, "Saved drawing").subpaths[0], original.subpaths[0]);
     assert_eq!(path(&app, "work"), work);
@@ -427,7 +427,7 @@ fn freeform_finish_uses_its_captured_saved_path_and_rejects_foreign_documents() 
     let owner = vector_ui::capture_pen_owner(&app).unwrap();
     app.session.execute("file.new", json!({"width":200,"height":200})).unwrap();
     let (source, n) = (app.session.active().unwrap().doc.clone(), steps(&app));
-    vector_ui::freeform_finish_owned(&mut app, &points, owner);
+    vector_ui::freeform_finish_owned(&mut app, &points, &[], owner);
     assert!(std::sync::Arc::ptr_eq(&source, &app.session.active().unwrap().doc));
     assert_eq!(steps(&app), n);
 }

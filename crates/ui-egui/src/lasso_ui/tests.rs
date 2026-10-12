@@ -170,6 +170,86 @@ fn mouse(h: &mut egui_kittest::Harness<'static, PhotocraftApp>, kind: &str, x: f
     h.run_steps(2);
 }
 
+fn freeform_harness() -> egui_kittest::Harness<'static, PhotocraftApp> {
+    let mut h = harness();
+    let app = h.state_mut();
+    for name in ["work", "Saved drawing"] {
+        app.run("path.set", json!({"name": name, "path":{"subpaths":[{"knots":[[20,20],[220,20]]}]}})).unwrap();
+    }
+    app.ui.tool = Tool::FreeformPen;
+    app.ui.tool_options.vector_mode = "path".into();
+    app.ui.selected_path = Some("Saved drawing".into());
+    app.ui.extras.snap = false;
+    h.run_steps(2);
+    h
+}
+
+fn freeform_run_and_straight_click(h: &mut egui_kittest::Harness<'static, PhotocraftApp>) {
+    mouse(h, "down", 50.0, 50.0, Modifiers::NONE);
+    mouse(h, "move", 90.0, 40.0, Modifiers::NONE);
+    mouse(h, "move", 120.0, 50.0, Modifiers::NONE);
+    mouse(h, "up", 120.0, 50.0, Modifiers::ALT);
+    assert!(active(h.state()), "Alt-held release keeps the fitted path in progress");
+    mouse(h, "down", 180.0, 100.0, Modifiers::ALT);
+    mouse(h, "up", 180.0, 100.0, Modifiers::ALT);
+    assert!(active(h.state()));
+}
+
+#[test]
+fn real_freeform_freehand_and_alt_straight_segments_append_to_the_owned_saved_path_once() {
+    let mut h = freeform_harness();
+    let original = h.state().session.active().unwrap().doc.clone();
+    let n = h.state().session.active().unwrap().history.past_len();
+    freeform_run_and_straight_click(&mut h);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+    let app = h.state();
+    assert!(!active(app) && app.ui.pen.is_none());
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.work_path, original.work_path);
+    let path = &st.doc.paths[0].path;
+    assert_eq!(path.subpaths.len(), 2);
+    assert_eq!(path.subpaths[0], original.paths[0].path.subpaths[0]);
+    let knots = &path.subpaths[1].knots;
+    assert_eq!(knots.last().unwrap().anchor, photocraft_geom::Point::new(180.0, 100.0));
+    assert_eq!(knots.last().unwrap().in_ctrl, knots.last().unwrap().anchor);
+    assert_eq!(knots[knots.len() - 2].out_ctrl, knots[knots.len() - 2].anchor);
+    assert_eq!(st.history.past_len(), n + 1);
+    assert!(h.state_mut().session.undo());
+    assert_eq!(h.state().session.active().unwrap().doc.paths, original.paths);
+}
+
+#[test]
+fn real_freeform_stale_target_source_revision_and_document_cancel_without_finishing_elsewhere() {
+    for change in ["target", "source", "revision", "document"] {
+        let mut h = freeform_harness();
+        freeform_run_and_straight_click(&mut h);
+        let app = h.state_mut();
+        match change {
+            "target" => app.ui.selected_path = Some("work".into()),
+            "source" => {
+                let st = app.session.active_mut().unwrap();
+                st.doc = std::sync::Arc::new((*st.doc).clone());
+            }
+            "revision" => app.session.active_mut().unwrap().revision += 1,
+            "document" => {
+                app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let source = h.state().session.active().unwrap().doc.clone();
+        let n = h.state().session.active().unwrap().history.past_len();
+        mouse(&mut h, "move", 200.0, 120.0, Modifiers::ALT);
+        mouse(&mut h, "up", 200.0, 120.0, Modifiers::NONE);
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+        let app = h.state();
+        assert!(!active(app) && app.ui.pen.is_none(), "{change}: no stale trace remains");
+        assert!(std::sync::Arc::ptr_eq(&source, &app.session.active().unwrap().doc), "{change}: late input changed document pixels or paths");
+        assert_eq!(app.session.active().unwrap().history.past_len(), n, "{change}");
+    }
+}
+
 #[test]
 fn real_canvas_alt_clicks_enter_escape_and_resume() {
     for finish in ["enter", "escape", "resume", "close"] {
