@@ -961,6 +961,119 @@ fn one_finger_with_touch_events_paints_without_stylus() {
     assert!(h.state().session.active().unwrap().revision > rev0, "one finger with touch events must paint without a stylus");
 }
 
+fn non_touch_navigation_events() -> [egui::Event; 3] {
+    [
+        egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -24.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE },
+        egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 1.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::ALT },
+        egui::Event::Zoom(1.1),
+    ]
+}
+
+#[test]
+fn wheel_or_trackpad_navigation_during_a_mouse_stroke_keeps_it_live_and_commits_once() {
+    for event in non_touch_navigation_events() {
+        // Also cover a held press before egui recognises a drag: the first Brush dab is already
+        // a live stroke and must survive a Wacom touch ring, mouse wheel or trackpad scroll.
+        for moved_before_navigation in [false, true] {
+            let mut h = harness();
+            h.state_mut().ui.tool = crate::state::Tool::Brush;
+            h.state_mut().run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 1.0}})).unwrap();
+            let p = h.state().last_canvas_rect.center() - vec2(60.0, 20.0);
+            h.hover_at(p);
+            h.run_steps(1);
+            let revision = h.state().session.active().unwrap().revision;
+            let history = h.state().session.active().unwrap().history.past_len();
+            press(&mut h, p, true);
+            if moved_before_navigation {
+                h.event(egui::Event::PointerMoved(p + vec2(30.0, 0.0)));
+                h.run_steps(1);
+            }
+            assert!(h.state().live_stroke.is_some(), "the mouse press must start live ink");
+            let before = h.state().drag.as_ref().unwrap().clone();
+
+            h.event(event.clone());
+            h.run_steps(1);
+            assert!(h.state().live_stroke.is_some(), "{event:?} must preserve live ink");
+            let drag = h.state().drag.as_ref().expect("navigation must preserve the existing stroke");
+            assert_eq!(drag.start, before.start);
+            assert!(drag.points.starts_with(&before.points), "navigation must preserve all earlier stroke points");
+            assert_eq!(h.state().session.active().unwrap().revision, revision, "navigation must not commit early");
+
+            // Keep the button held beyond egui's wheel smoothing, then draw more. Navigation
+            // must not leave a latch that blocks the remaining stroke or its eventual release.
+            h.run_steps(40);
+            assert!(h.state().live_stroke.is_some(), "ink must survive after navigation settles");
+            let last = *h.state().drag.as_ref().unwrap().points.last().unwrap();
+            let end = p + vec2(75.0, 25.0);
+            h.event(egui::Event::PointerMoved(end));
+            h.run_steps(1);
+            let drag = h.state().drag.as_ref().unwrap();
+            assert_ne!(drag.points.last().unwrap(), &last, "the stroke must keep accepting pointer moves");
+            assert!(drag.points.starts_with(&before.points));
+            assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
+            press(&mut h, end, false);
+            h.run_steps(3);
+            assert!(h.state().live_stroke.is_none() && h.state().drag.is_none());
+            assert_eq!(h.state().session.active().unwrap().revision, revision + 1, "{event:?}: release commits exactly once");
+            assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1, "one undo step for the whole stroke");
+        }
+    }
+}
+
+#[test]
+fn wheel_or_trackpad_navigation_on_mouse_release_still_commits_the_stroke() {
+    for event in non_touch_navigation_events() {
+        let mut h = harness();
+        h.state_mut().ui.tool = crate::state::Tool::Brush;
+        let p = h.state().last_canvas_rect.center();
+        h.hover_at(p);
+        h.run_steps(1);
+        let revision = h.state().session.active().unwrap().revision;
+        let history = h.state().session.active().unwrap().history.past_len();
+        press(&mut h, p, true);
+        let end = p + vec2(40.0, 12.0);
+        h.event(egui::Event::PointerMoved(end));
+        h.run_steps(1);
+        assert!(h.state().live_stroke.is_some());
+        h.input_mut().events.extend([event.clone(), pointer_button(end, false)]);
+        h.run_steps(3);
+        assert!(h.state().live_stroke.is_none() && h.state().drag.is_none());
+        assert_eq!(h.state().session.active().unwrap().revision, revision + 1, "{event:?}: navigation on release must commit");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
+    }
+}
+
+#[test]
+fn wheel_or_trackpad_navigation_preserves_an_existing_shape_drag() {
+    for event in non_touch_navigation_events() {
+        let mut h = harness();
+        h.state_mut().ui.tool = crate::state::Tool::Rectangle;
+        let p = h.state().last_canvas_rect.center() - vec2(60.0, 30.0);
+        h.hover_at(p);
+        h.run_steps(1);
+        let revision = h.state().session.active().unwrap().revision;
+        let history = h.state().session.active().unwrap().history.past_len();
+        let layers = h.state().session.active().unwrap().doc.layers.len();
+        press(&mut h, p, true);
+        h.event(egui::Event::PointerMoved(p + vec2(40.0, 20.0)));
+        h.run_steps(1);
+        let start = h.state().drag.as_ref().expect("moving must start the shape drag").start;
+        h.event(event.clone());
+        h.run_steps(40);
+        assert_eq!(h.state().drag.as_ref().expect("navigation must preserve the shape drag").start, start);
+        assert_eq!(h.state().session.active().unwrap().revision, revision);
+        let end = p + vec2(90.0, 60.0);
+        h.event(egui::Event::PointerMoved(end));
+        h.run_steps(1);
+        press(&mut h, end, false);
+        h.run_steps(3);
+        assert!(h.state().drag.is_none());
+        assert_eq!(h.state().session.active().unwrap().revision, revision + 1, "{event:?}: release commits the shape");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
+        assert_eq!(h.state().session.active().unwrap().doc.layers.len(), layers + 1);
+    }
+}
+
 /// How much of the 400 × 300 document is on screen: the visible document span on each axis,
 /// clipped to the image (0 when the image has left the view on that axis).
 fn visible_image(h: &Harness<'static, PhotocraftApp>) -> [f32; 2] {

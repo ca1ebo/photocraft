@@ -786,8 +786,6 @@ pub fn pointer(app: &mut PhotocraftApp, ev: ToolEvent, mods: Modifiers) -> bool 
     true
 }
 
-/// The frame follows the pointer at `p`.
-
 /// Drop an in-progress crop drag without committing it, restoring the frame it started from.
 pub fn abort_drag(app: &mut PhotocraftApp) {
     let Some(drag) = app.crop.drag.take() else { return };
@@ -798,6 +796,7 @@ pub fn abort_drag(app: &mut PhotocraftApp) {
     }
 }
 
+/// The frame follows the pointer at `p`.
 fn update(app: &mut PhotocraftApp, p: [f64; 2], mods: Modifiers) {
     let ratio = preset_ratio(app);
     let space = app.crop.space;

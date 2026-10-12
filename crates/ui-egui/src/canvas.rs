@@ -2888,8 +2888,8 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
             }
         }
     }
-    // Touchscreen pinch still shares navigation with its centroid pan below. Mouse wheel and
-    // trackpad events own the pointer instead, so their compatibility drags cannot paint.
+    // Touchscreen pinch still shares navigation with its centroid pan below. Wheel/trackpad
+    // navigation suppresses new compatibility presses while existing tools keep their input.
     let wheel_navigation = wheel_over_canvas
         && wheel.is_some()
         && ctx.input(|i| !i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. } | egui::Event::Zoom(_))));
@@ -2944,13 +2944,7 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
     // Two-or-more fingers: only pan/pinch-zoom the canvas; never start or commit a tool.
     // Lone-finger pinch grace suppresses tools (no stroke flash) without taking the pan path;
     // when it ends with a finger still down, deferred_touch_press re-arms the tool press.
-    let touch_nav = if navigation_input {
-        app.touch_nav = false;
-        crate::touch_nav::abort_tools(app, &ctx);
-        false
-    } else {
-        crate::touch_nav::update(app, &ctx, touch_eligible)
-    };
+    let touch_nav = crate::touch_nav::update(app, &ctx, touch_eligible);
     let touch_tools_suppressed = crate::touch_nav::tools_suppressed(&ctx);
     let deferred_touch_press = crate::touch_nav::take_deferred_press(&ctx);
 
