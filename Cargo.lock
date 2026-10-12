@@ -4187,6 +4187,7 @@ version = "0.8.2"
 dependencies = [
  "arboard",
  "async-io",
+ "clipboard-win",
  "core-graphics2",
  "dispatch2",
  "eframe",
