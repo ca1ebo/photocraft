@@ -226,6 +226,16 @@ pub(crate) fn candidates(app: &PhotocraftApp) -> Vec<(PathRef, Path)> {
         _ => {}
     }
     paths.extend(layer.map(|(id, path)| (PathRef::Layer(id), path)));
+    for (path, _, candidate) in st.doc.walk().iter().rev() {
+        if !candidate.visible || !(1..=path.len()).all(|n| st.doc.layer_at(&path[..n]).is_some_and(|parent| parent.visible)) {
+            continue;
+        }
+        if let photocraft_doc::LayerContent::Shape(shape) = &candidate.content
+            && !paths.iter().any(|(target, _)| *target == PathRef::Layer(candidate.id.0))
+        {
+            paths.push((PathRef::Layer(candidate.id.0), shape.path.clone()));
+        }
+    }
     if !paths.iter().any(|(target, _)| *target == PathRef::Work) {
         paths.extend(st.doc.work_path.clone().map(|path| (PathRef::Work, path)));
     }
@@ -363,16 +373,23 @@ pub fn pointer(app: &mut PhotocraftApp, ev: ToolEvent, mods: Modifiers) -> bool 
 fn press(app: &mut PhotocraftApp, p: [f64; 2], mods: Modifiers, convert: bool) -> bool {
     let own_tool = app.ui.tool == Tool::ConvertPoint;
     let found = hit_target(app, p, true);
-    let owner = Owner::current(app);
-    let ds = &mut app.ui.direct_selection;
     let Some((target, base, hit)) = found else {
         if convert {
             return own_tool;
         }
+        let owner = Owner::current(app);
+        let ds = &mut app.ui.direct_selection;
         ds.drag = Some(Drag::Marquee { start: p, end: p, add: mods.shift });
         ds.owner = owner;
         return true;
     };
+    if let PathRef::Layer(id) = &target
+        && app.session.active().and_then(|st| st.active_layer).map(|layer| layer.0) != Some(*id)
+    {
+        let _ = app.run("layer.select", json!({"layer": id}));
+    }
+    let owner = Owner::current(app);
+    let ds = &mut app.ui.direct_selection;
     if ds.target.as_ref() != Some(&target) {
         *ds = DirectSelection { target: Some(target.clone()), ..Default::default() };
     }
