@@ -251,6 +251,37 @@ fn real_freeform_stale_target_source_revision_and_document_cancel_without_finish
 }
 
 #[test]
+fn another_freeform_trace_cannot_replace_a_failed_owned_draft_or_retry_it_automatically() {
+    let mut app = app();
+    app.ui.tool = Tool::FreeformPen;
+    app.ui.extras.snap = false;
+    for [x, y] in [[40.0, 60.0], [1e40, 60.0], [140.0, 80.0]] {
+        event(&mut app, "down", x, y, Modifiers::ALT);
+        event(&mut app, "up", x, y, Modifiers::ALT);
+    }
+    modifiers(&mut app, Modifiers::NONE);
+    let failed = app.ui.pen.clone().expect("invalid fitted trace must remain available");
+    assert!(failed.commit_failed && failed.owner.is_some());
+    assert!(!active(&app));
+    let source = app.session.active().unwrap().doc.clone();
+    let n = app.session.active().unwrap().history.past_len();
+    let journal = app.session.journal.len();
+    for middle in [[1e40, 90.0], [220.0, 90.0]] {
+        for [x, y] in [[160.0, 120.0], middle, [260.0, 140.0]] {
+            event(&mut app, "down", x, y, Modifiers::ALT);
+            event(&mut app, "move", x + 10.0, y + 10.0, Modifiers::ALT);
+            event(&mut app, "up", x, y, Modifiers::ALT);
+            assert!(!active(&app), "pending fitted draft owns the next drawing attempt");
+        }
+        modifiers(&mut app, Modifiers::NONE);
+        assert_eq!(app.ui.pen.as_ref(), Some(&failed));
+        assert!(std::sync::Arc::ptr_eq(&source, &app.session.active().unwrap().doc));
+        assert_eq!(app.session.active().unwrap().history.past_len(), n);
+        assert_eq!(app.session.journal.len(), journal, "drawing must not retry the failed engine command");
+    }
+}
+
+#[test]
 fn real_canvas_alt_clicks_enter_escape_and_resume() {
     for finish in ["enter", "escape", "resume", "close"] {
         let mut h = harness();

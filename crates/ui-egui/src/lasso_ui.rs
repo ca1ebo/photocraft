@@ -150,6 +150,11 @@ pub fn pointer(app: &mut PhotocraftApp, ev: ToolEvent, mods: Modifiers) -> bool 
     if !p.iter().all(|n| n.is_finite()) {
         return true;
     }
+    // A fitted path whose commit failed remains the user's draft. Starting another trace
+    // must neither retry it automatically nor replace it on the next release.
+    if tool == Tool::FreeformPen && matches!(ev, ToolEvent::Down { .. }) && !active(app) && app.ui.pen.is_some() {
+        return true;
+    }
     modifiers(app, mods);
     match ev {
         ToolEvent::Down { .. } => {

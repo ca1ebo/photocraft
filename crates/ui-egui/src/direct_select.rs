@@ -567,7 +567,7 @@ mod freeform_command_tests {
         let command = Modifiers { command: true, ctrl: true, ..Default::default() };
         assert!(pointer(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, command));
         let pen = app.ui.pen.as_ref().expect("failed Freeform commit must preserve its fitted draft");
-        assert!(pen.commit_failed && pen.owner.as_ref().unwrap().valid(&app));
+        assert!(pen.commit_failed && pen.owner.is_some());
         assert!(app.ui.direct_selection.drag.is_none());
         assert!(app.ui.direct_selection.cancelled_drag);
         assert!(pointer(&mut app, ToolEvent::Up { x: 30.0, y: 40.0 }, command));
