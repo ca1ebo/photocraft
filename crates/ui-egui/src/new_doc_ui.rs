@@ -776,7 +776,10 @@ mod tests {
     fn new_document_depth_labels_and_tooltips_are_translated() {
         for lang in crate::i18n::Lang::all().filter(|lang| lang.code() != "en") {
             for (_, label, tooltip) in DEPTH_OPTIONS {
-                assert_ne!(crate::i18n::tr(lang, label), *label, "{}: {label}", lang.code());
+                // Technical labels can be identical in both languages (e.g. Turkish "8 bit").
+                // Require an explicit, nonempty catalog entry instead of rejecting valid wording.
+                assert!(crate::i18n::has(lang, label), "{}: {label}", lang.code());
+                assert!(!crate::i18n::tr(lang, label).trim().is_empty(), "{}: {label}", lang.code());
                 assert_ne!(crate::i18n::tr(lang, tooltip), *tooltip, "{}: {tooltip}", lang.code());
             }
         }

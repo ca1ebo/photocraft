@@ -1236,11 +1236,16 @@ async fn convention_resources_are_live_json() {
     assert_eq!(read("photocraft://document").await["width"], 8);
     // Edit › Purge › All is enabled while the process-wide effect, mask and stack caches hold
     // anything, and the other tests in this binary fill and purge those caches concurrently, so
-    // its `enabled` flag can flip between the two reads. Every other field must match exactly.
+    // its `enabled` flag and corresponding `disabledReason` can flip between the two reads.
+    // Every other field must match exactly.
     let stable = |mut v: Value| {
         for c in v.as_array_mut().into_iter().flatten() {
             if c["id"] == "edit.purge.all" {
-                c.as_object_mut().map(|o| o.remove("enabled"));
+                assert_eq!(c["disabledReason"], if c["enabled"] == true { Value::Null } else { json!("nothing to purge") });
+                if let Some(o) = c.as_object_mut() {
+                    o.remove("enabled");
+                    o.remove("disabledReason");
+                }
             }
         }
         v
