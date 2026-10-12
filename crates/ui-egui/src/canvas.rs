@@ -2853,12 +2853,9 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
     let over_bars = ctx.data(|d| d.get_temp::<bool>(bars_id)).unwrap_or(false);
     let touch_eligible = crate::touch_nav::eligible(&ctx, &response, under_dialog);
     let pinching = touch_eligible && crate::touch_nav::touch_count(&ctx) >= 2;
-    let wheel_over_canvas =
-        (!ctx.input(|i| i.any_touches()) || touch_eligible) && (response.hovered() || free_hover || over_bars || pinching);
+    let wheel_over_canvas = (!ctx.input(|i| i.any_touches()) || touch_eligible) && (response.hovered() || free_hover || over_bars || pinching);
     if wheel_over_canvas {
-        let pointer = ui
-            .input(|i| i.multi_touch().map(|m| m.center_pos).or_else(|| i.pointer.hover_pos()))
-            .or(response.interact_pointer_pos());
+        let pointer = ui.input(|i| i.multi_touch().map(|m| m.center_pos).or_else(|| i.pointer.hover_pos())).or(response.interact_pointer_pos());
         match (wheel, pointer) {
             (Some(crate::wheel_nav::Wheel::Zoom(f)), Some(p)) => {
                 // At a limit the view stays put, as in Photoshop: a notch past 12800 % neither
@@ -3018,13 +3015,7 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
     let flick_on = app.session.prefs().tools.enable_flick_panning;
     if touch_nav {
         ctx.set_cursor_icon(crate::tool_cursor::hand(&ctx, true));
-        let d = crate::touch_nav::pan_delta(&ctx).unwrap_or_else(|| {
-            if response.dragged() {
-                response.drag_delta()
-            } else {
-                egui::Vec2::ZERO
-            }
-        });
+        let d = crate::touch_nav::pan_delta(&ctx).unwrap_or_else(|| if response.dragged() { response.drag_delta() } else { egui::Vec2::ZERO });
         let d = xf.unmap_vec(d) / (view.zoom / ppp);
         if d.is_finite() {
             view.center[0] -= d.x;

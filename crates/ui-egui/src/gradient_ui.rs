@@ -238,7 +238,6 @@ pub fn pointer(app: &mut PhotocraftApp, ev: ToolEvent, mods: egui::Modifiers) ->
     true
 }
 
-
 /// Drop an in-progress live-gradient drag without committing it.
 pub fn abort_drag(app: &mut PhotocraftApp) {
     app.gradient.drag = None;

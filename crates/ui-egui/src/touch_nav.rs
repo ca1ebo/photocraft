@@ -141,8 +141,7 @@ pub fn update(app: &mut PhotocraftApp, ctx: &Context, eligible: bool) -> bool {
     }
     let touches = touch_count(ctx);
     let pointer_down = ctx.input(|i| i.pointer.any_down());
-    let lone_start = touches == 1
-        && ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Touch { phase: TouchPhase::Start, .. })));
+    let lone_start = touches == 1 && ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Touch { phase: TouchPhase::Start, .. })));
 
     if touches >= 2 {
         clear_grace(ctx);
@@ -251,10 +250,7 @@ mod tests {
     fn latch_holds_while_fingers_remain_not_on_leftover_primary() {
         assert!(next_latch(true, 2, true));
         assert!(next_latch(true, 1, true), "the remaining finger still navigates");
-        assert!(
-            !next_latch(true, 0, true),
-            "leftover Primary alone must not keep the latch (blocks consecutive pinch)"
-        );
+        assert!(!next_latch(true, 0, true), "leftover Primary alone must not keep the latch (blocks consecutive pinch)");
         assert!(!next_latch(true, 0, false));
         assert!(!next_latch(false, 1, true));
         assert!(next_latch(false, 2, true));
