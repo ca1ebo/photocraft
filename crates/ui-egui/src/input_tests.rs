@@ -9,10 +9,31 @@ use serde_json::json;
 use crate::PhotocraftApp;
 
 fn harness() -> Harness<'static, PhotocraftApp> {
+    harness_with_step_dt(None)
+}
+
+fn touch_harness() -> Harness<'static, PhotocraftApp> {
+    harness_with_step_dt(Some(1.0 / 60.0))
+}
+
+fn run_touch_steps(h: &mut Harness<'static, PhotocraftApp>, steps: usize) {
+    // Harness has no eframe raw_input_hook: mirror its touch normalization before every frame.
+    for _ in 0..steps {
+        let ctx = h.ctx.clone();
+        if crate::touch_nav::normalize_pointer(&ctx, h.input_mut()) {
+            crate::touch_nav::abort_tools(h.state_mut(), &ctx);
+        }
+        h.run_steps(1);
+    }
+}
+
+fn harness_with_step_dt(step_dt: Option<f32>) -> Harness<'static, PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
     app.sync_views();
-    let mut h = Harness::builder().with_size(vec2(1200.0, 800.0)).build_ui_state(
+    let builder = Harness::builder().with_size(vec2(1200.0, 800.0));
+    let builder = if let Some(dt) = step_dt { builder.with_step_dt(dt) } else { builder };
+    let mut h = builder.build_ui_state(
         |ui, app: &mut PhotocraftApp| {
             let ctx = ui.ctx().clone();
             // Fonts set up after the first frame only apply from the next one.
@@ -734,26 +755,26 @@ fn escape_with_targa_options_open_does_not_deselect() {
 
 #[test]
 fn two_fingers_pan_the_canvas_and_do_not_paint() {
-    let mut h = harness();
+    let mut h = touch_harness();
     h.state_mut().ui.tool = crate::state::Tool::Brush;
     let _ = h.state_mut().run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0}}));
     let r = h.state().last_canvas_rect;
     let a = r.center();
     let b = a + vec2(48.0, 0.0);
     h.hover_at(a);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     let (rev0, c0) = (h.state().session.active().unwrap().revision, h.state().ui.views[0].center);
     h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a), touch(2, egui::TouchPhase::Start, b)]);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     let moved = a + vec2(36.0, 24.0);
     h.input_mut().events.extend([
         egui::Event::PointerMoved(moved),
         touch(1, egui::TouchPhase::Move, moved),
         touch(2, egui::TouchPhase::Move, b + vec2(36.0, 24.0)),
     ]);
-    h.run_steps(2);
+    run_touch_steps(&mut h, 2);
     h.input_mut().events.extend([pointer_button(moved, false), touch(1, egui::TouchPhase::End, moved), touch(2, egui::TouchPhase::End, b + vec2(36.0, 24.0))]);
-    h.run_steps(2);
+    run_touch_steps(&mut h, 2);
     assert_eq!(h.state().session.active().unwrap().revision, rev0, "two fingers must not commit a tool");
     let c1 = h.state().ui.views[0].center;
     assert!((c1[0] - c0[0]).abs() > 1.0 || (c1[1] - c0[1]).abs() > 1.0, "two fingers pan: {c0:?} -> {c1:?}");
@@ -809,26 +830,26 @@ fn wheel_scroll_owns_mixed_pointer_input_and_never_paints() {
 
 #[test]
 fn a_second_finger_aborts_an_in_progress_stroke() {
-    let mut h = harness();
+    let mut h = touch_harness();
     h.state_mut().ui.tool = crate::state::Tool::Brush;
     let _ = h.state_mut().run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0}}));
     let r = h.state().last_canvas_rect;
     let a = r.center();
     h.hover_at(a);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     let rev0 = h.state().session.active().unwrap().revision;
     h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a)]);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     h.input_mut().events.extend([egui::Event::PointerMoved(a + vec2(20.0, 0.0)), touch(1, egui::TouchPhase::Move, a + vec2(20.0, 0.0))]);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     h.input_mut().events.push(touch(2, egui::TouchPhase::Start, a + vec2(40.0, 8.0)));
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     h.input_mut().events.extend([
         pointer_button(a + vec2(20.0, 0.0), false),
         touch(1, egui::TouchPhase::End, a + vec2(20.0, 0.0)),
         touch(2, egui::TouchPhase::End, a + vec2(40.0, 8.0)),
     ]);
-    h.run_steps(2);
+    run_touch_steps(&mut h, 2);
     assert_eq!(h.state().session.active().unwrap().revision, rev0, "the interrupted stroke must not commit");
 }
 
@@ -850,23 +871,23 @@ fn one_finger_still_paints() {
 
 #[test]
 fn two_fingers_can_pinch_zoom() {
-    let mut h = harness();
+    let mut h = touch_harness();
     let r = h.state().last_canvas_rect;
     let mid = r.center();
     let a = mid - vec2(20.0, 0.0);
     let b = mid + vec2(20.0, 0.0);
     h.hover_at(mid);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     let z0 = zoom(&h);
     h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a), touch(2, egui::TouchPhase::Start, b)]);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     // Spread the fingers: egui's pinch zoom is the change in distance, not Event::Zoom
     // (Event::Zoom is ignored while two touches are down).
     let a2 = mid - vec2(40.0, 0.0);
     let b2 = mid + vec2(40.0, 0.0);
     h.hover_at(mid);
     h.input_mut().events.extend([egui::Event::PointerMoved(a2), touch(1, egui::TouchPhase::Move, a2), touch(2, egui::TouchPhase::Move, b2)]);
-    h.run_steps(2);
+    run_touch_steps(&mut h, 2);
     assert!(zoom(&h) > z0, "pinch zooms the canvas: {z0} -> {}", zoom(&h));
 }
 
@@ -874,26 +895,28 @@ fn two_fingers_can_pinch_zoom() {
 fn consecutive_two_finger_pinches_both_zoom() {
     // Acceptance: rapid consecutive two-finger zoom/pan must both take effect (latch must
     // not stick on a leftover Primary after the first gesture ends).
-    let mut h = harness();
+    let mut h = touch_harness();
     let r = h.state().last_canvas_rect;
     let mid = r.center();
     let pinch = |h: &mut Harness<'static, PhotocraftApp>, spread: f32| {
         let a = mid - vec2(spread, 0.0);
         let b = mid + vec2(spread, 0.0);
         h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a), touch(2, egui::TouchPhase::Start, b)]);
-        h.run_steps(1);
+        // A web Touch End removes the pointer. egui starts a new multi-touch baseline using the
+        // previous frame's pointer position, so let its newly pressed pointer settle before moving.
+        run_touch_steps(h, 2);
         let a2 = mid - vec2(spread * 2.0, 0.0);
         let b2 = mid + vec2(spread * 2.0, 0.0);
         h.hover_at(mid);
         h.input_mut().events.extend([egui::Event::PointerMoved(a2), touch(1, egui::TouchPhase::Move, a2), touch(2, egui::TouchPhase::Move, b2)]);
-        h.run_steps(2);
+        run_touch_steps(h, 2);
         h.input_mut().events.extend([pointer_button(a2, false), touch(1, egui::TouchPhase::End, a2), touch(2, egui::TouchPhase::End, b2)]);
-        h.run_steps(1);
+        run_touch_steps(h, 1);
         // Leftover Primary must not keep nav latched across the gap before the next pinch.
-        h.run_steps(1);
+        run_touch_steps(h, 1);
     };
     h.hover_at(mid);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     let z0 = zoom(&h);
     pinch(&mut h, 20.0);
     let z1 = zoom(&h);
@@ -907,20 +930,20 @@ fn consecutive_two_finger_pinches_both_zoom() {
 #[test]
 fn staggered_pinch_does_not_flash_or_commit_ink() {
     // Acceptance: staggered two-finger must not show a live stroke flash and must not commit.
-    let mut h = harness();
+    let mut h = touch_harness();
     h.state_mut().ui.tool = crate::state::Tool::Brush;
     let _ = h.state_mut().run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0}}));
     let r = h.state().last_canvas_rect;
     let a = r.center();
     let b = a + vec2(48.0, 0.0);
     h.hover_at(a);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     let rev0 = h.state().session.active().unwrap().revision;
     h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a)]);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     assert!(h.state().live_stroke.is_none() && h.state().drag.is_none(), "pinch grace must suppress the first-finger press dab (no visual flash)");
     h.input_mut().events.push(touch(2, egui::TouchPhase::Start, b));
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     assert!(h.state().touch_nav, "second finger enters touch-nav");
     assert!(h.state().live_stroke.is_none() && h.state().drag.is_none(), "nav must keep tools clear");
     let moved = a + vec2(30.0, 20.0);
@@ -929,9 +952,9 @@ fn staggered_pinch_does_not_flash_or_commit_ink() {
         touch(1, egui::TouchPhase::Move, moved),
         touch(2, egui::TouchPhase::Move, b + vec2(30.0, 20.0)),
     ]);
-    h.run_steps(2);
+    run_touch_steps(&mut h, 2);
     h.input_mut().events.extend([pointer_button(moved, false), touch(1, egui::TouchPhase::End, moved), touch(2, egui::TouchPhase::End, b + vec2(30.0, 20.0))]);
-    h.run_steps(2);
+    run_touch_steps(&mut h, 2);
     assert_eq!(h.state().session.active().unwrap().revision, rev0, "pinch must not commit ink");
     assert!(!h.state().touch_nav);
 }
@@ -940,25 +963,263 @@ fn staggered_pinch_does_not_flash_or_commit_ink() {
 fn one_finger_with_touch_events_paints_without_stylus() {
     // Acceptance: without a stylus, a lone finger (Touch + Primary) must paint after pinch
     // grace ends — deferred press re-arms the tool without a new OS primary_pressed.
-    let mut h = harness();
+    let mut h = touch_harness();
     h.state_mut().ui.tool = crate::state::Tool::Brush;
     let _ = h.state_mut().run("tools.setBrush", json!({"brush": {"size": 40, "hardness": 1.0}}));
     let a = h.state().last_canvas_rect.center();
     h.hover_at(a);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     let rev0 = h.state().session.active().unwrap().revision;
     h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a)]);
-    h.run_steps(1);
+    run_touch_steps(&mut h, 1);
     assert!(!h.state().touch_nav, "one finger must not enter touch-nav");
     assert!(h.state().live_stroke.is_none(), "grace holds off the press dab");
     // Hold through grace, then move so deferred press can start and paint.
-    h.run_steps(3);
+    run_touch_steps(&mut h, 3);
     let moved = a + vec2(40.0, 12.0);
     h.input_mut().events.extend([egui::Event::PointerMoved(moved), touch(1, egui::TouchPhase::Move, moved)]);
-    h.run_steps(2);
+    run_touch_steps(&mut h, 2);
     h.input_mut().events.extend([pointer_button(moved, false), touch(1, egui::TouchPhase::End, moved)]);
-    h.run_steps(2);
+    run_touch_steps(&mut h, 2);
     assert!(h.state().session.active().unwrap().revision > rev0, "one finger with touch events must paint without a stylus");
+}
+
+fn touch_view(h: &Harness<'static, PhotocraftApp>) -> ([f32; 2], f32, f32) {
+    let view = &h.state().ui.views[0];
+    (view.center, view.zoom, view.rotation)
+}
+
+fn cursor_sized_shapes_near(h: &Harness<'static, PhotocraftApp>, p: Pos2) -> usize {
+    fn count(shape: &egui::Shape, near: egui::Rect) -> usize {
+        if let egui::Shape::Vec(children) = shape {
+            return children.iter().map(|s| count(s, near)).sum();
+        }
+        let bounds = shape.visual_bounding_rect();
+        usize::from(bounds.is_finite() && bounds.is_positive() && bounds.width() < 60.0 && bounds.height() < 60.0 && bounds.intersects(near))
+    }
+    let near = egui::Rect::from_center_size(p, vec2(80.0, 80.0));
+    h.output().shapes.iter().filter(|s| s.clip_rect.intersects(near)).map(|s| count(&s.shape, near)).sum()
+}
+
+#[test]
+fn two_finger_navigation_hides_native_and_painted_tool_cursors() {
+    for tool in [crate::state::Tool::Brush, crate::state::Tool::PaintBucket, crate::state::Tool::Hand] {
+        let mut h = touch_harness();
+        h.state_mut().ui.tool = tool;
+        h.state_mut().run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 1.0}})).unwrap();
+        let p = h.state().last_canvas_rect.center();
+        h.hover_at(p);
+        run_touch_steps(&mut h, 2);
+        let hover = &h.output().platform_output;
+        assert!(
+            hover.cursor_icon != egui::CursorIcon::None || hover.cursor_image.is_some() || cursor_sized_shapes_near(&h, p) > 0,
+            "{tool:?} must show a cursor before navigation"
+        );
+        let b = p + vec2(48.0, 0.0);
+        h.input_mut().events.extend([pointer_button(p, true), touch(1, egui::TouchPhase::Start, p), touch(2, egui::TouchPhase::Start, b)]);
+        run_touch_steps(&mut h, 1);
+        assert!(h.state().touch_nav);
+        let nav = &h.output().platform_output;
+        assert_eq!(nav.cursor_icon, egui::CursorIcon::None, "{tool:?}: navigation must hide the OS pointer");
+        assert!(nav.cursor_image.is_none(), "{tool:?}: a native tool bitmap must not survive navigation");
+        assert_eq!(cursor_sized_shapes_near(&h, p), 0, "{tool:?}: navigation must not paint a brush tip or tool icon");
+
+        let moved = p + vec2(20.0, 12.0);
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(moved),
+            touch(1, egui::TouchPhase::Move, moved),
+            touch(2, egui::TouchPhase::Move, b + vec2(20.0, 12.0)),
+        ]);
+        run_touch_steps(&mut h, 1);
+        let nav = &h.output().platform_output;
+        assert_eq!(nav.cursor_icon, egui::CursorIcon::None, "{tool:?}: moving fingers must keep the OS pointer hidden");
+        assert!(nav.cursor_image.is_none());
+        assert_eq!(cursor_sized_shapes_near(&h, moved), 0, "{tool:?}: moving fingers must keep painted tool cursors hidden");
+    }
+}
+
+#[test]
+fn an_early_second_finger_does_not_replay_pointer_motion_when_navigation_starts() {
+    let mut h = touch_harness();
+    h.state_mut().ui.tool = crate::state::Tool::Brush;
+    let a = h.state().last_canvas_rect.center() - vec2(30.0, 10.0);
+    let b = a + vec2(60.0, 0.0);
+    h.hover_at(a);
+    run_touch_steps(&mut h, 1);
+    let revision = h.state().session.active().unwrap().revision;
+    h.input_mut().events.extend([pointer_button(a, true), touch(1, egui::TouchPhase::Start, a)]);
+    run_touch_steps(&mut h, 1);
+    assert!(h.state().live_stroke.is_none() && h.state().drag.is_none());
+    let before = touch_view(&h);
+
+    // This is a staggered pinch within grace, with a nonzero compatibility pointer delta.
+    // egui resets its centroid delta when the contact count changes; that zero must not fall
+    // back to the preceding single-finger drag and jump the canvas on the acquisition frame.
+    let moved = a + vec2(25.0, 12.0);
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(moved),
+        pointer_button(moved, true),
+        touch(1, egui::TouchPhase::Move, moved),
+        touch(2, egui::TouchPhase::Start, b),
+    ]);
+    run_touch_steps(&mut h, 1);
+    assert!(h.state().touch_nav, "a second finger within grace must acquire navigation");
+    assert_eq!(touch_view(&h), before, "acquiring navigation must not replay one-finger movement");
+    assert!(h.state().live_stroke.is_none() && h.state().drag.is_none());
+
+    let a2 = moved + vec2(20.0, 20.0);
+    let b2 = b + vec2(40.0, 20.0);
+    h.input_mut().events.extend([egui::Event::PointerMoved(a2), touch(1, egui::TouchPhase::Move, a2), touch(2, egui::TouchPhase::Move, b2)]);
+    run_touch_steps(&mut h, 1);
+    let navigated = touch_view(&h);
+    assert_ne!(navigated.0, before.0, "subsequent centroid movement must still pan");
+    assert!(navigated.1 > before.1, "subsequent spreading must still zoom");
+
+    // Topology changes during navigation likewise have no movement of their own.
+    let a3 = a2 + vec2(18.0, 8.0);
+    let c = b2 + vec2(30.0, 20.0);
+    h.input_mut().events.extend([
+        egui::Event::PointerMoved(a3),
+        pointer_button(a3, true),
+        touch(1, egui::TouchPhase::Move, a3),
+        touch(3, egui::TouchPhase::Start, c),
+    ]);
+    run_touch_steps(&mut h, 1);
+    assert_eq!(touch_view(&h), navigated, "adding a third finger must not jump the view");
+    h.input_mut().events.extend([pointer_button(a3, false), egui::Event::PointerGone, touch(3, egui::TouchPhase::End, c)]);
+    run_touch_steps(&mut h, 1);
+    assert_eq!(touch_view(&h), navigated, "returning to two fingers must not jump the view");
+    h.input_mut().events.extend([pointer_button(a3, false), egui::Event::PointerGone, touch(2, egui::TouchPhase::End, b2)]);
+    run_touch_steps(&mut h, 1);
+    assert_eq!(touch_view(&h), navigated, "lifting down to one finger must not replay pointer movement");
+    h.input_mut().events.extend([pointer_button(a3, false), egui::Event::PointerGone, touch(1, egui::TouchPhase::End, a3)]);
+    run_touch_steps(&mut h, 2);
+    assert!(!h.state().touch_nav);
+    assert_eq!(h.state().session.active().unwrap().revision, revision, "navigation must not commit ink");
+}
+
+#[test]
+fn a_late_second_finger_preserves_the_first_fingers_stroke_until_its_release() {
+    for second_lifts_first in [true, false] {
+        let mut h = touch_harness();
+        h.state_mut().ui.tool = crate::state::Tool::Brush;
+        h.state_mut().run("tools.setBrush", json!({"brush": {"size": 20, "hardness": 1.0}})).unwrap();
+        h.state_mut().session.edit_prefs(|p| p.enhanced_controls.rotate_view_with_trackpad = true);
+        let p = h.state().last_canvas_rect.center() - vec2(60.0, 20.0);
+        h.hover_at(p);
+        run_touch_steps(&mut h, 1);
+        let revision = h.state().session.active().unwrap().revision;
+        let history = h.state().session.active().unwrap().history.past_len();
+        let view = touch_view(&h);
+        h.input_mut().events.extend([pointer_button(p, true), touch(1, egui::TouchPhase::Start, p)]);
+        run_touch_steps(&mut h, 1);
+        run_touch_steps(&mut h, 3);
+        let a = p + vec2(40.0, 12.0);
+        h.input_mut().events.extend([egui::Event::PointerMoved(a), touch(1, egui::TouchPhase::Move, a)]);
+        run_touch_steps(&mut h, 1);
+        assert!(h.state().live_stroke.is_some(), "one finger must paint after grace expires");
+        let points = h.state().drag.as_ref().unwrap().points.clone();
+
+        // eframe emits another Primary down on every Touch Start, even though the first finger
+        // still owns the button. It must neither restart this stroke nor acquire navigation.
+        let b = a + vec2(48.0, 0.0);
+        h.input_mut().events.extend([pointer_button(a, true), touch(2, egui::TouchPhase::Start, b)]);
+        run_touch_steps(&mut h, 1);
+        assert!(!h.state().touch_nav, "a late second finger must not steal the drawing gesture");
+        assert!(h.state().live_stroke.is_some());
+        assert!(h.state().drag.as_ref().unwrap().points.starts_with(&points));
+        assert_eq!(touch_view(&h), view);
+
+        // Change both the centroid and the distance between touches while continuing the first
+        // finger's pointer movement. The stroke follows that finger; neither navigation applies.
+        let a2 = a + vec2(16.0, 10.0);
+        let b2 = b + vec2(36.0, 24.0);
+        h.input_mut().events.extend([egui::Event::PointerMoved(a2), touch(1, egui::TouchPhase::Move, a2), touch(2, egui::TouchPhase::Move, b2)]);
+        run_touch_steps(&mut h, 1);
+        assert!(!h.state().touch_nav);
+        assert!(h.state().live_stroke.is_some());
+        let drag = h.state().drag.as_ref().unwrap();
+        assert!(drag.points.starts_with(&points));
+        assert!(drag.points.len() > points.len(), "the first finger must keep adding stroke points");
+        assert_eq!(touch_view(&h), view, "late multi-touch must not pan, zoom or rotate a painting gesture");
+        let last = *drag.points.last().unwrap();
+        let at = doc_at(&h, a2);
+        assert!((last[0] - f64::from(at[0])).abs() < 1e-4 && (last[1] - f64::from(at[1])).abs() < 1e-4, "stroke coordinates must follow the first finger");
+        let b3 = b2 + vec2(30.0, -10.0);
+        h.event(touch(2, egui::TouchPhase::Move, b3));
+        run_touch_steps(&mut h, 1);
+        assert_eq!(h.state().drag.as_ref().unwrap().points.last().unwrap(), &last, "the extra finger cannot add stroke points");
+        assert_eq!(touch_view(&h), view, "the extra finger cannot transform the view");
+
+        let end = a2 + vec2(16.0, 10.0);
+        if second_lifts_first {
+            // eframe emits a Primary up and PointerGone for the extra finger's Touch End. The
+            // original finger remains down and must still be able to move and commit the stroke.
+            h.input_mut().events.extend([pointer_button(a2, false), egui::Event::PointerGone, touch(2, egui::TouchPhase::End, b3)]);
+            run_touch_steps(&mut h, 1);
+            assert!(h.state().live_stroke.is_some() && h.state().drag.is_some(), "an extra finger's release must not finish the stroke");
+            assert!(h.ctx.input(|i| i.pointer.primary_down()), "the original finger must keep the compatibility button held");
+            assert_eq!(h.state().session.active().unwrap().history.past_len(), history);
+            h.input_mut().events.extend([egui::Event::PointerMoved(end), touch(1, egui::TouchPhase::Move, end)]);
+            run_touch_steps(&mut h, 1);
+            assert_eq!(touch_view(&h), view);
+            h.input_mut().events.extend([pointer_button(end, false), egui::Event::PointerGone, touch(1, egui::TouchPhase::End, end)]);
+            run_touch_steps(&mut h, 1);
+        } else {
+            h.input_mut().events.extend([pointer_button(a2, false), egui::Event::PointerGone, touch(1, egui::TouchPhase::End, a2)]);
+            run_touch_steps(&mut h, 1);
+            assert!(h.state().live_stroke.is_none() && h.state().drag.is_none(), "the original finger's release must finish the stroke");
+            assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
+            h.input_mut().events.extend([egui::Event::PointerMoved(b3 + vec2(10.0, 0.0)), touch(2, egui::TouchPhase::Move, b3 + vec2(10.0, 0.0))]);
+            run_touch_steps(&mut h, 1);
+            let c = b3 + vec2(30.0, 20.0);
+            h.input_mut().events.extend([pointer_button(b3, true), touch(3, egui::TouchPhase::Start, c)]);
+            run_touch_steps(&mut h, 1);
+            assert!(!h.state().touch_nav, "remaining fingers cannot acquire a new gesture before all fingers lift");
+            assert!(h.state().live_stroke.is_none() && h.state().drag.is_none(), "remaining fingers must not restart painting");
+            h.input_mut().events.extend([pointer_button(b3, false), egui::Event::PointerGone, touch(3, egui::TouchPhase::End, c)]);
+            run_touch_steps(&mut h, 1);
+            h.input_mut().events.extend([pointer_button(b3, false), egui::Event::PointerGone, touch(2, egui::TouchPhase::End, b3 + vec2(10.0, 0.0))]);
+            run_touch_steps(&mut h, 1);
+        }
+        run_touch_steps(&mut h, 1);
+        assert!(!h.state().touch_nav);
+        assert!(h.state().live_stroke.is_none() && h.state().drag.is_none());
+        assert_eq!(touch_view(&h), view);
+        assert_eq!(h.state().session.active().unwrap().revision, revision + 1, "the first finger commits exactly once");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
+
+        // Releasing all contacts resets gesture ownership, regardless of the order of lifts.
+        let fresh_a = p - vec2(20.0, 0.0);
+        let fresh_b = p + vec2(20.0, 0.0);
+        h.hover_at(p);
+        run_touch_steps(&mut h, 1);
+        h.input_mut().events.extend([pointer_button(fresh_a, true), touch(4, egui::TouchPhase::Start, fresh_a), touch(5, egui::TouchPhase::Start, fresh_b)]);
+        run_touch_steps(&mut h, 1);
+        assert!(h.state().touch_nav, "a fresh two-finger gesture must acquire navigation");
+        assert_eq!(touch_view(&h), view);
+        let fresh_a2 = fresh_a + vec2(10.0, 12.0);
+        let fresh_b2 = fresh_b + vec2(30.0, 12.0);
+        h.input_mut().events.extend([
+            egui::Event::PointerMoved(fresh_a2),
+            touch(4, egui::TouchPhase::Move, fresh_a2),
+            touch(5, egui::TouchPhase::Move, fresh_b2),
+        ]);
+        run_touch_steps(&mut h, 1);
+        let navigated = touch_view(&h);
+        assert_ne!(navigated.0, view.0);
+        assert!(navigated.1 > view.1);
+        h.input_mut().events.extend([
+            pointer_button(fresh_a2, false),
+            egui::Event::PointerGone,
+            touch(4, egui::TouchPhase::End, fresh_a2),
+            touch(5, egui::TouchPhase::End, fresh_b2),
+        ]);
+        run_touch_steps(&mut h, 2);
+        assert!(!h.state().touch_nav);
+        assert_eq!(h.state().session.active().unwrap().revision, revision + 1, "the subsequent pinch must not paint");
+        assert_eq!(h.state().session.active().unwrap().history.past_len(), history + 1);
+    }
 }
 
 fn non_touch_navigation_events() -> [egui::Event; 3] {

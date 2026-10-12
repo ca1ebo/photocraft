@@ -1637,6 +1637,10 @@ impl eframe::App for PhotocraftApp {
             wheel_nav::fold_legacy_pinch(ctx, raw_input);
         }
         raw_input.events.extend(self.take_synthetic_step());
+        #[cfg(target_arch = "wasm32")]
+        if touch_nav::normalize_pointer(ctx, raw_input) {
+            touch_nav::abort_tools(self, ctx);
+        }
         if self.custom_titlebar {
             titlebar::release_after_os_resize(ctx, raw_input);
         }

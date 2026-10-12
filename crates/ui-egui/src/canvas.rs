@@ -2852,8 +2852,14 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
     let bars_id = egui::Id::new(("pc-canvas-bars-hover", idx));
     let over_bars = ctx.data(|d| d.get_temp::<bool>(bars_id)).unwrap_or(false);
     let touch_eligible = crate::touch_nav::eligible(&ctx, &response, under_dialog);
-    let pinching = touch_eligible && crate::touch_nav::touch_count(&ctx) >= 2;
-    let wheel_over_canvas = (!ctx.input(|i| i.any_touches()) || touch_eligible) && (response.hovered() || free_hover || over_bars || pinching);
+    // Decide contact ownership before applying touch-derived zoom/rotation. A later finger
+    // cannot transform the view after the first finger has begun using its tool.
+    let touch_nav = crate::touch_nav::update(app, &ctx, touch_eligible);
+    let touch_tools_suppressed = crate::touch_nav::tools_suppressed(&ctx);
+    let deferred_touch_press = crate::touch_nav::take_deferred_press(&ctx);
+    let pinching = touch_nav && crate::touch_nav::touch_count(&ctx) >= 2;
+    let wheel_over_canvas = (!ctx.input(|i| i.any_touches()) || (touch_eligible && !crate::touch_nav::tool_owned(&ctx)))
+        && (response.hovered() || free_hover || over_bars || pinching);
     if wheel_over_canvas {
         let pointer = ui.input(|i| i.multi_touch().map(|m| m.center_pos).or_else(|| i.pointer.hover_pos())).or(response.interact_pointer_pos());
         match (wheel, pointer) {
@@ -2941,14 +2947,7 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
         Some(crate::hold_keys::Temporary::ZoomIn) => false,
         _ => alt || sticky_alt,
     };
-    // Two-or-more fingers: only pan/pinch-zoom the canvas; never start or commit a tool.
-    // Lone-finger pinch grace suppresses tools (no stroke flash) without taking the pan path;
-    // when it ends with a finger still down, deferred_touch_press re-arms the tool press.
-    let touch_nav = crate::touch_nav::update(app, &ctx, touch_eligible);
-    let touch_tools_suppressed = crate::touch_nav::tools_suppressed(&ctx);
-    let deferred_touch_press = crate::touch_nav::take_deferred_press(&ctx);
-
-    if under_dialog && !navigation_input {
+    if under_dialog && !navigation_input && !touch_nav && !touch_tools_suppressed {
         // With a colour dialog picker armed the image is its eyedropper, whatever the tool; Space
         // and the middle button still pan. Curves uses the same merged-composite sampler as the
         // Color Picker, never the reduced adjustment preview.
@@ -3008,8 +3007,10 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
     let flick_id = egui::Id::new(("pc-flick-pan", idx, primary, ctx.viewport_id()));
     let flick_on = app.session.prefs().tools.enable_flick_panning;
     if touch_nav {
-        ctx.set_cursor_icon(crate::tool_cursor::hand(&ctx, true));
-        let d = crate::touch_nav::pan_delta(&ctx).unwrap_or_else(|| if response.dragged() { response.drag_delta() } else { egui::Vec2::ZERO });
+        ctx.set_cursor_icon(egui::CursorIcon::None);
+        // egui rebases the centroid when fingers join or lift. Zero on those frames must not
+        // fall back to the compatibility pointer's unrelated single-finger movement.
+        let d = crate::touch_nav::pan_delta(&ctx).unwrap_or(egui::Vec2::ZERO);
         let d = xf.unmap_vec(d) / (view.zoom / ppp);
         if d.is_finite() {
             view.center[0] -= d.x;
@@ -3441,7 +3442,11 @@ pub fn canvas_view(app: &mut PhotocraftApp, ui: &mut egui::Ui, idx: usize, rect:
             }
             command_guide_at(app, tool, d, crate::workspace_ui::sticky_mods(app, ui.input(|i| i.modifiers)))
         });
-        if let Some((vertical, _)) = guide_hover {
+        if touch_nav {
+            // Navigation follows the fingers directly; neither an OS cursor nor a painted
+            // brush tip/tool icon belongs under the contact that happens to own the pointer.
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+        } else if let Some((vertical, _)) = guide_hover {
             ui.ctx().set_cursor_icon(if vertical { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
         } else if let Some(c) =
             response.hover_pos().and_then(|p| crate::transform_tool::cursor(app, xf.to_doc(p), ui.input(|i| i.modifiers.alt || i.modifiers.command)))
