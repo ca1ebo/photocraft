@@ -2992,3 +2992,6 @@ curves	Smooth	Сгладить
 	Light Red	Светло-красный
 	Medium Blue	Средне-синий
 	Light Gray	Светло-серый
+
+# Batch / Image Processor
+	Include All Subfolders	Включить все вложенные папки

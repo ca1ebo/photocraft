@@ -2687,3 +2687,6 @@ curves	Smooth	Glätten
 	Light Red	Hellrot
 	Medium Blue	Mittelblau
 	Light Gray	Hellgrau
+
+# Batch / Image Processor
+	Include All Subfolders	Alle Unterordner einschließen
